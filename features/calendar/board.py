@@ -294,7 +294,7 @@ def render_board(board: Board) -> str:
                 f"｜{item.countdown}{rate_suffix}"
             )
     if board.up_rate_missing:
-        lines.extend(("", "💡 未提供的卡池概率以游戏内为准。"))
+        lines.extend(("", "💡 上游未提供部分卡池概率，具体概率以游戏内为准。"))
     return "\n".join(lines)
 
 
