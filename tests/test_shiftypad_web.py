@@ -296,7 +296,7 @@ async def test_open_claim_rejects_legacy_game_preview_and_allows_cleanup() -> No
         assert readonly.get("user-a") is None
         assert "preview" not in store.get_setting(SESSIONS_KEY)[digest]
 
-        ShiftypadReadOnlyStore(store).bind("user-a", profile())
+        ShiftypadReadOnlyStore(store, game_enabled=True).bind("user-a", profile())
         state = await client.get("/shiftypad/api/state", headers=headers)
         data = await state.json()
         assert data["status"] == "disabled"
@@ -304,6 +304,7 @@ async def test_open_claim_rejects_legacy_game_preview_and_allows_cleanup() -> No
         assert readonly.fresh_binding("user-a") is None
         unbound = await client.post("/shiftypad/api/unbind", headers=headers, json={})
         assert unbound.status == 200
+        assert (await unbound.json())["status"] == data["status"]
         assert readonly.get("user-a") is None
     finally:
         await client.close()

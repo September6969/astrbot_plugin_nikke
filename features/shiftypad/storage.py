@@ -43,7 +43,7 @@ class SyncOutcome:
 
 
 class ShiftypadReadOnlyStore:
-    def __init__(self, store: SettingsStorePort, *, clock=None, game_enabled: bool = True) -> None:
+    def __init__(self, store: SettingsStorePort, *, clock=None, game_enabled: bool = False) -> None:
         self._store = store
         self._game_enabled = game_enabled
         self._clock = clock or (lambda: datetime.now(timezone.utc))

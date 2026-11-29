@@ -514,8 +514,9 @@ class ShiftypadWebService:
         if err is not None:
             return err
         _, session, _, _ = self._live_session(request)
-        self._readonly.unbind(str(session.get("actor_id") or ""))
-        return web.json_response({"ok": True, "status": "unbound"})
+        actor = str(session["actor_id"])
+        self._readonly.unbind(actor)
+        return web.json_response({"ok": True, "status": self._readonly.status(actor)["status"]})
 
     async def revoke(self, request: web.Request) -> web.Response:
         _, err = await self._read_json(request)

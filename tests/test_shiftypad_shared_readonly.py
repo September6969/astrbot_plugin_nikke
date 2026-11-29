@@ -84,7 +84,7 @@ def plugin_with_readonly(actor: str, *, empty_characters: bool = False):
     rows = directory_rows()
     services.grid_rows = rows
     services.wishlist_rows = rows
-    readonly = ShiftypadReadOnlyStore(store)
+    readonly = ShiftypadReadOnlyStore(store, game_enabled=True)
     readonly.bind(actor, profile(empty_characters=empty_characters))
     services.shiftypad_readonly = readonly
     plugin = make_plugin_shell()

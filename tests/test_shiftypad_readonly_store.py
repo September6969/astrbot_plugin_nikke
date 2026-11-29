@@ -72,7 +72,7 @@ class FakeFetcher:
 
 def store() -> ShiftypadReadOnlyStore:
     return ShiftypadReadOnlyStore(
-        MemoryStore(), clock=lambda: datetime(2026, 11, 23, tzinfo=timezone.utc)
+        MemoryStore(), clock=lambda: datetime(2026, 11, 23, tzinfo=timezone.utc), game_enabled=True
     )
 
 
@@ -180,7 +180,7 @@ def test_rebind_different_openid_resets_bound_at_and_sync_count() -> None:
         datetime(2026, 11, 24, 0, 0, tzinfo=timezone.utc),
         datetime(2026, 11, 25, 0, 0, tzinfo=timezone.utc),
     ])
-    readonly = ShiftypadReadOnlyStore(MemoryStore(), clock=lambda: next(ticks))
+    readonly = ShiftypadReadOnlyStore(MemoryStore(), clock=lambda: next(ticks), game_enabled=True)
     first = readonly.bind("user-a", make_profile("A1"))
     same = readonly.bind("user-a", make_profile("A2"))
     assert same.bound_at == first.bound_at
@@ -203,7 +203,7 @@ def test_rebind_different_openid_resets_bound_at_and_sync_count() -> None:
 def test_expired_or_disabled_game_snapshot_is_unavailable_to_state_and_roster():
     now = [datetime(2026, 11, 23, tzinfo=timezone.utc)]
     records = MemoryStore()
-    readonly = ShiftypadReadOnlyStore(records, clock=lambda: now[0])
+    readonly = ShiftypadReadOnlyStore(records, clock=lambda: now[0], game_enabled=True)
     readonly.bind("actor", make_profile())
     assert readonly.status("actor")["status"] == "fresh"
     assert readonly.fresh_binding("actor")
