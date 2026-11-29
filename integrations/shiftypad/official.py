@@ -15,9 +15,8 @@ from ...features.shiftypad.fetcher import (
 )
 from ...features.shiftypad.identity import OPENID_RE
 from ...features.shiftypad.models import (
+    ShiftypadCommunityProfile,
     ShiftypadIdentity,
-    ShiftypadPrivateError,
-    ShiftypadProfile,
     ShiftypadUpstreamError,
 )
 
@@ -38,8 +37,8 @@ class OfficialPublicProfileFetcher:
         self._timeout = timeout
         self._endpoint = endpoint
 
-    async def fetch(self, identity: ShiftypadIdentity) -> ShiftypadProfile:
-        if not isinstance(identity, ShiftypadIdentity) or not OPENID_RE.fullmatch(identity.openid):
+    async def fetch(self, identity: ShiftypadIdentity) -> ShiftypadCommunityProfile:
+        if not isinstance(identity, ShiftypadIdentity) or not OPENID_RE.fullmatch(identity.community_id):
             raise ShiftypadUpstreamError("缺少受支持的公开 OpenID")
         try:
             async with httpx.AsyncClient(
@@ -49,7 +48,7 @@ class OfficialPublicProfileFetcher:
             ) as client:
                 response = await client.post(
                     self._endpoint,
-                    json={"intl_openid": identity.openid},
+                    json={"intl_openid": identity.community_id},
                     headers={
                         "Accept": "application/json",
                         "Content-Type": "application/json",
@@ -63,7 +62,7 @@ class OfficialPublicProfileFetcher:
         except httpx.HTTPError as exc:
             raise ShiftypadUpstreamError("ShiftyPad 公开档案暂时不可用") from exc
         if response.status_code in (401, 403):
-            raise ShiftypadPrivateError("该 ShiftyPad 档案未公开或需要登录")
+            raise ShiftypadUpstreamError("官方档案接口当前拒绝访问，尚不能确认公开设置")
         if response.status_code == 404:
             raise ShiftypadUpstreamError("未找到该 ShiftyPad 公开档案")
         if response.status_code != 200:

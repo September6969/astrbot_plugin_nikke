@@ -14,6 +14,7 @@ from astrbot_plugin_nikke.features.shiftypad.identity import (
     official_share_url,
 )
 from astrbot_plugin_nikke.features.shiftypad.models import (
+    ShiftypadCommunityProfile,
     ShiftypadIdentity,
     ShiftypadPrivateError,
     ShiftypadProfile,
@@ -39,6 +40,12 @@ class MemoryStore:
 
     def set_setting(self, key, value):
         self.values[key] = value
+
+    def compare_and_set_setting(self, key, expected, value):
+        if self.values.get(key) != expected:
+            return False
+        self.values[key] = value
+        return True
 
 
 def mapping() -> UidMappingResolver:
@@ -77,7 +84,7 @@ def profile(nickname: str = "公开昵称", level: int = 300) -> ShiftypadProfil
 
 class FakeFetcher:
     def __init__(self) -> None:
-        self.value = profile()
+        self.value: ShiftypadProfile | ShiftypadCommunityProfile = profile()
         self.error: Exception | None = None
         self.calls = 0
 
@@ -135,6 +142,80 @@ async def claim_headers(client: TestClient, token: str) -> dict[str, str]:
         "Origin": ORIGIN,
         CSRF_HEADER: body["csrf"],
     }
+
+
+@pytest.mark.asyncio
+async def test_community_preview_cannot_bind_or_refresh_game_roster() -> None:
+    client, service, _, fetcher, readonly = await build(lambda: 1000.0)
+    try:
+        headers = await claim_headers(client, token_from(service.create_link("user-a")))
+        fetcher.value = ShiftypadCommunityProfile(username="社区昵称", signature="仅用于服务端测试")
+        preview = await client.post(
+            "/shiftypad/api/preview", headers=headers,
+            json={"public_ref": official_share_url(OPENID), "confirmed_public": True},
+        )
+        assert preview.status == 200
+        data = await preview.json()
+        assert data["profile_kind"] == "community"
+        assert data["can_bind"] is False
+        assert data["nickname"] == "社区昵称"
+        assert "preview_id" not in data and "characters" not in data
+        assert "signature" not in data and "remark" not in data
+        assert "仅用于服务端测试" not in str(data)
+        assert OPENID not in str(data)
+
+        bind = await client.post("/shiftypad/api/bind", headers=headers, json={})
+        assert (await bind.json())["code"] == "PREVIEW_EXPIRED"
+        assert readonly.get("user-a") is None
+
+        old_binding = readonly.bind("user-a", profile())
+        sync = await client.post("/shiftypad/api/sync", headers=headers, json={})
+        data = await sync.json()
+        assert sync.status == 409
+        assert data["ok"] is False and data["code"] == "COMMUNITY_ONLY"
+        saved = readonly.get("user-a")
+        assert saved is not None and saved.profile == old_binding.profile
+        assert readonly.fresh_binding("user-a") is None
+        assert readonly.roster_snapshot("user-a") == ()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_community_ownership_is_scoped_and_independent_of_roster() -> None:
+    client, service, _, fetcher, readonly = await build(lambda: 1000.0)
+    try:
+        headers = await claim_headers(client, token_from(service.create_link("user-a")))
+        second = await claim_headers(client, token_from(service.create_link("user-b")))
+        fetcher.value = ShiftypadCommunityProfile(username="社区昵称", signature="")
+        ref = "18490000000000000001"
+        request_body = {"confirmed_public": True, "request_ownership": True}
+        rejected = await client.post(
+            "/shiftypad/api/preview", headers=headers, json={**request_body, "public_ref": int(ref)},
+        )
+        assert rejected.status == 400
+        preview = await client.post(
+            "/shiftypad/api/preview", headers=headers, json={**request_body, "public_ref": ref},
+        )
+        challenge = (await preview.json())["ownership_challenge"]
+        check = {"challenge_id": challenge["id"]}
+        path = "/shiftypad/api/ownership/verify"
+        wrong_actor = await client.post(path, headers=second, json=check)
+        assert (await wrong_actor.json())["code"] == "CHALLENGE_EXPIRED"
+        mismatch = await client.post(path, headers=headers, json=check)
+        assert (await mismatch.json())["code"] == "SIGNATURE_MISMATCH"
+        fetcher.value = ShiftypadCommunityProfile(username="社区昵称", signature=challenge["code"])
+        verified = await client.post(path, headers=headers, json=check)
+        assert verified.status == 200
+        assert (await verified.json())["community_ownership"]["verified"] is True
+        state = await client.get("/shiftypad/api/state", headers=headers)
+        assert (await state.json())["community_ownership"]["verified"] is True
+        replay = await client.post(path, headers=headers, json=check)
+        assert (await replay.json())["code"] == "CHALLENGE_EXPIRED"
+        assert readonly.get("user-a") is None
+        assert readonly.roster_snapshot("user-a") == ()
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
@@ -223,7 +304,11 @@ async def test_open_claim_preview_bind_sync_unbind_and_csp() -> None:
         fetcher.error = ShiftypadPrivateError("公开开关已关闭")
         stale = await client.post("/shiftypad/api/sync", headers=headers, json={})
         assert stale.status == 409
-        assert (await stale.json())["code"] == "PRIVATE"
+        revoked = await stale.json()
+        assert revoked["code"] == "PRIVATE"
+        assert revoked["binding"]["level"] is None
+        assert revoked["binding"]["characters"] == []
+        assert "新昵称" not in str(revoked)
 
         # stale 状态依然允许重试恢复。
         fetcher.error = None

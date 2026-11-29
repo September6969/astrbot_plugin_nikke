@@ -507,6 +507,22 @@ class NikkeStore:
             row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
+    def compare_and_set_setting(self, key: str, expected: Any, value: Any) -> bool:
+        """只在设置仍是读取时的值时写入，供一次性验证原子消费。"""
+        payload = json.dumps(value, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            if expected is None:
+                result = conn.execute(
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    (key, payload),
+                )
+            else:
+                result = conn.execute(
+                    "UPDATE settings SET value=? WHERE key=? AND value=?",
+                    (payload, key, json.dumps(expected, ensure_ascii=False)),
+                )
+        return result.rowcount == 1
+
     def claim_run(
         self, run_key: str, qq_id: str, action: str, *, initial_status: str
     ) -> bool:

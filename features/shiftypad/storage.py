@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ShiftyPad 只读绑定的最小化持久化与同步语义。
 
-只保存本人授权的公开快照；与账号登录/私有权限完全分离。同步失败或公开开关
-关闭时保留旧快照并标记 stale，不用空数据覆盖；同一内容重复同步保持幂等。
+只保存本人授权的公开快照，与账号登录分离。普通同步失败时停用旧快照；
+上游明确拒绝公开读取时清除游戏资料并保留重新同步所需的身份。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Protocol
 
+from .fetcher import PublicProfileFetcher as ProfileFetcherPort
 from .models import (
     ReadonlyBinding,
     ShiftypadPrivateError,
@@ -25,10 +26,6 @@ class SettingsStorePort(Protocol):
     def get_setting(self, key: str, default: Any = None) -> Any: ...
 
     def set_setting(self, key: str, value: Any) -> None: ...
-
-
-class ProfileFetcherPort(Protocol):
-    async def fetch(self, identity: Any) -> ShiftypadProfile: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,13 +58,13 @@ class ShiftypadReadOnlyStore:
     def bind(self, actor_id: str, profile: ShiftypadProfile) -> ReadonlyBinding:
         if not isinstance(profile, ShiftypadProfile):
             raise ValueError("只读绑定需要公开档案快照")
-        if not profile.identity.openid:
+        if not profile.identity.community_id:
             raise ValueError("只读绑定缺少公开 OpenID")
         now = self._now().isoformat()
         existing = self.get(actor_id)
         same_identity = (
             existing is not None
-            and existing.profile.identity.openid == profile.identity.openid
+            and existing.profile.identity.community_id == profile.identity.community_id
         )
         binding = ReadonlyBinding(
             actor_id=str(actor_id),
@@ -86,7 +83,10 @@ class ShiftypadReadOnlyStore:
         if not isinstance(raw, Mapping):
             return None
         try:
-            return ReadonlyBinding.from_dict(str(actor_id), raw)
+            binding = ReadonlyBinding.from_dict(str(actor_id), raw)
+            if binding.stale and binding.last_error.startswith("PRIVATE:"):
+                return replace(binding, profile=self._without_game_data(binding.profile))
+            return binding
         except (TypeError, ValueError):
             return None
 
@@ -135,6 +135,8 @@ class ShiftypadReadOnlyStore:
             return self._mark_failure(binding, "UPSTREAM", str(exc))
         except Exception as exc:
             return self._mark_failure(binding, "UPSTREAM", f"同步失败（{type(exc).__name__}）")
+        if not isinstance(profile, ShiftypadProfile):
+            return self._mark_failure(binding, "COMMUNITY_ONLY", "当前只读到了社区档案，无法同步游戏资料")
         now = self._now().isoformat()
         changed = profile.content_hash != binding.profile.content_hash
         updated = ReadonlyBinding(
@@ -155,17 +157,21 @@ class ShiftypadReadOnlyStore:
             message="已更新公开快照" if changed else "公开快照无变化",
         )
 
+    @staticmethod
+    def _without_game_data(profile: ShiftypadProfile) -> ShiftypadProfile:
+        identity = replace(profile.identity, uid="", server="", area_id="")
+        return ShiftypadProfile(identity=identity, nickname="", visibility="private")
+
     def _mark_failure(self, binding: ReadonlyBinding, code: str, message: str) -> SyncOutcome:
         updated = ReadonlyBinding(
             actor_id=binding.actor_id,
-            profile=binding.profile,
+            profile=self._without_game_data(binding.profile) if code == "PRIVATE" else binding.profile,
             bound_at=binding.bound_at,
             last_sync_at=binding.last_sync_at,
             last_error=f"{code}: {message}"[:240],
             stale=True,
             sync_count=binding.sync_count,
         )
-        # 失败时只更新状态，不删除既有公开快照。
         self._store.set_setting(self._key(binding.actor_id), updated.to_dict())
         return SyncOutcome(False, "stale", False, binding=updated, error_code=code, message=message)
 
@@ -173,7 +179,7 @@ class ShiftypadReadOnlyStore:
         self._store.set_setting(self._key(actor_id), None)
 
     def roster_snapshot(self, actor_id: str) -> tuple[Any, ...]:
-        binding = self.get(actor_id)
+        binding = self.fresh_binding(actor_id)
         return binding.profile.characters if binding else ()
 
 

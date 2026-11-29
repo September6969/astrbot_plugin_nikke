@@ -63,7 +63,9 @@ function showBinding(b) {
   if (b.stale) {
     const p = document.createElement("div");
     p.className = "err";
-    p.textContent = "公开状态或上游异常，当前为旧快照，仍可点击同步重试";
+    p.textContent = b.visibility === "private"
+      ? "目标公开权限已撤销，已清除旧游戏资料。"
+      : "公开状态或上游异常，当前为旧快照，仍可点击同步重试";
     box.appendChild(p);
   }
   const row = document.createElement("div");
@@ -91,12 +93,16 @@ async function load() {
     const s = await api("/shiftypad/api/state");
     csrf = s.csrf || "";
     if (s.status === "ready" || s.status === "stale") {
-      msg("已建立只读绑定", "ok");
+      msg(s.status === "stale" ? "公开档案暂不可用" : "已建立只读绑定", s.status === "stale" ? "err" : "ok");
       showBinding(s.binding || {});
       $("form-wrap").hidden = true;
       return;
     }
-    msg("尚未绑定。填写下方资料并检查公开档案。");
+    if (s.community_ownership && s.community_ownership.verified) {
+      msg("已验证社区账号归属。可在下方重新验证。", "ok");
+    } else {
+      msg("填写社区 UID 或官方分享链接，检查公开档案。");
+    }
   } catch (e) {
     msg("入口读取失败：" + e.message, "err");
     if (e.status === 401 || e.status === 410) {
@@ -105,7 +111,7 @@ async function load() {
   }
 }
 
-async function doPreview() {
+async function doPreview(requestOwnership = false) {
   if (!$("confirm").checked) {
     msg("请先勾选公开与授权确认", "err");
     return;
@@ -119,14 +125,34 @@ async function doPreview() {
       server: $("server").value,
       public_ref: $("public_ref").value.trim(),
       confirmed_public: true,
+      request_ownership: requestOwnership === true,
     });
     const box = $("preview-box");
     box.hidden = false;
     box.textContent = "";
     const title = document.createElement("div");
     title.className = "ok";
-    title.textContent = "公开预览：" + (d.nickname || "未知");
+    const communityOnly = d.profile_kind === "community";
+    title.textContent = (communityOnly ? "社区档案：" : "公开预览：") + (d.nickname || "未知");
     box.appendChild(title);
+    if (communityOnly) {
+      const challenge = d.ownership_challenge;
+      const button = document.createElement("button");
+      button.type = "button";
+      if (challenge) {
+        const instruction = document.createElement("p");
+        instruction.textContent = "请在 BlaBlaLink 把个人签名完整改为 " + challenge.code + "，十分钟内回来核对。";
+        button.textContent = "核对已发布签名";
+        button.addEventListener("click", () => verifyOwnership(challenge.id, button));
+        box.appendChild(instruction);
+      } else {
+        button.textContent = "生成归属验证码";
+        button.addEventListener("click", () => doPreview(true));
+      }
+      box.appendChild(button);
+      msg(d.message, "ok");
+      return;
+    }
     [
       ["等级", d.level],
       ["队伍总战力", d.team_combat],
@@ -165,6 +191,19 @@ async function doPreview() {
     }
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function verifyOwnership(id, button) {
+  button.disabled = true;
+  try {
+    await api("/shiftypad/api/ownership/verify", {challenge_id: id});
+    $("preview-box").hidden = true;
+    msg("社区账号归属已验证。现在可恢复原来的个人签名。", "ok");
+  } catch (e) {
+    msg(e.message, "err");
+  } finally {
+    button.disabled = false;
   }
 }
 

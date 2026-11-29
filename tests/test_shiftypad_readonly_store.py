@@ -89,7 +89,7 @@ def reading(readonly: ShiftypadReadOnlyStore, actor: str):
 
 
 @pytest.mark.asyncio
-async def test_private_or_upstream_failure_preserves_previous_snapshot_and_marks_stale() -> None:
+async def test_private_removes_game_data_while_upstream_failure_keeps_stale_snapshot() -> None:
     readonly = store()
     readonly.bind("user-a", make_profile())
 
@@ -100,8 +100,14 @@ async def test_private_or_upstream_failure_preserves_previous_snapshot_and_marks
     assert private.error_code == "PRIVATE"
     assert readonly.status("user-a")["status"] == "stale"
     assert readonly.status("user-a")["can_sync"] is True
-    assert reading(readonly, "user-a").profile.nickname == "公开昵称"
+    revoked = reading(readonly, "user-a").profile
+    assert revoked.nickname == "" and revoked.level is None
+    assert revoked.nikke_count is None and revoked.characters == ()
+    assert revoked.identity.community_id == OPENID and revoked.identity.game_uid == ""
+    assert readonly.fresh_binding("user-a") is None
+    assert readonly.status("user-a")["binding"]["characters"] == []
 
+    readonly.bind("user-a", make_profile())
     upstream = await readonly.sync(
         "user-a", FakeFetcher(lambda _n: ShiftypadUpstreamError("上游 503"))
     )

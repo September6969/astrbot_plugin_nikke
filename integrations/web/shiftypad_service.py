@@ -24,12 +24,14 @@ from urllib.parse import parse_qs
 
 from aiohttp import web
 
-from ...features.shiftypad.identity import UidMappingResolver
+from ...features.shiftypad.identity import UidMappingResolver, parse_public_reference
 from ...features.shiftypad.models import (
+    ShiftypadCommunityProfile,
     ShiftypadPrivateError,
     ShiftypadProfile,
     ShiftypadUpstreamError,
 )
+from ...features.shiftypad.ownership import CommunityOwnership
 from ...features.shiftypad.storage import ShiftypadReadOnlyStore
 
 LINKS_KEY = "shiftypad_web_links_v2"
@@ -97,6 +99,7 @@ class ShiftypadWebService:
         self._session_ttl = max(1, int(session_ttl))
         self._link_ttl = max(1, int(link_ttl))
         self._enabled = enabled
+        self._ownership = CommunityOwnership(store, self._now)
         self._template_root = Path(template_root) if template_root else _DEFAULT_TEMPLATE_ROOT
 
     def _now(self) -> int:
@@ -291,13 +294,14 @@ class ShiftypadWebService:
             "csrf": str(session.get("csrf") or ""),
             "status": readonly["status"],
             "binding": readonly.get("binding"),
+            "community_ownership": self._ownership.status(actor),
             "last_error": readonly.get("last_error", ""),
             "remaining_seconds": remaining,
             "uid_standalone_supported": False,
+            "community_uid_supported": True,
             "uid_mapping_available": self._resolver.available,
             "uid_note": (
-                "数字 UID 不是 ShiftyPad OpenID；未发现受支持的公开 UID→OpenID 接口。"
-                "请粘贴本人官方 ShiftyPad 公开链接，或由运营者导入可信 UID 映射。"
+                "公开档案支持 BlaBlaLink 社区 UID 和官方分享链接。游戏 UID 仅用于已有可信映射。"
             ),
             "fallback_url": "https://www.blablalink.com/shiftyspad/home",
         }
@@ -412,7 +416,10 @@ class ShiftypadWebService:
             return _json_error("PUBLIC_CONFIRM_REQUIRED", "请先确认该档案已对所有人公开并获得本人授权")
         uid = str(data.get("uid") or "").strip()
         server = str(data.get("server") or "").strip()
-        public_ref = str(data.get("public_ref") or "").strip()
+        raw_reference = data.get("public_ref")
+        if raw_reference is not None and not isinstance(raw_reference, str):
+            return _json_error("INVALID_INPUT", "社区 UID 必须以文本提交")
+        public_ref = (raw_reference or "").strip()
         if len(uid) > 32 or len(server) > 32 or len(public_ref) > 512:
             return _json_error("INVALID_INPUT", "输入长度超出限制")
         resolution = self._resolver.resolve(uid, server, public_reference=public_ref)
@@ -432,11 +439,28 @@ class ShiftypadWebService:
             return _json_error("UPSTREAM", str(exc), 502)
         except Exception as exc:
             return _json_error("UPSTREAM", f"读取公开档案失败（{type(exc).__name__}）", 502)
+        if isinstance(profile, ShiftypadCommunityProfile):
+            result: dict[str, Any] = {
+                "ok": True,
+                "profile_kind": "community",
+                "nickname": profile.username,
+                "can_bind": False,
+                "message": "已读取社区档案。可使用官方个人签名验证账号归属。",
+            }
+            if data.get("request_ownership") is True:
+                if profile.signature is None:
+                    return _json_error("SIGNATURE_UNAVAILABLE", "这个档案未返回个人签名字段", 409)
+                actor = str(session["actor_id"])
+                challenge = self._ownership.issue(actor, digest, resolution.identity)
+                if challenge is None:
+                    return _json_error("CHALLENGE_CONFLICT", "归属验证已刷新，请重试", 409)
+                result["ownership_challenge"] = challenge
+            return web.json_response(result)
         preview_id = secrets.token_urlsafe(18)
         stored_profile = profile.to_dict(include_identity=True)
         stored_profile["identity"] = {
-            "openid": profile.identity.openid,
-            "uid": profile.identity.uid,
+            "openid": profile.identity.community_id,
+            "uid": profile.identity.game_uid,
             "server": profile.identity.server,
             "area_id": profile.identity.area_id,
             "source": profile.identity.source,
@@ -451,7 +475,7 @@ class ShiftypadWebService:
         self._save_sessions(sessions)
         payload = profile.to_dict(include_identity=False)
         payload["identity"] = {
-            "uid": profile.identity.uid,
+            "uid": profile.identity.game_uid,
             "server": profile.identity.server,
             "area_id": profile.identity.area_id,
             "source": profile.identity.source,
@@ -470,6 +494,38 @@ class ShiftypadWebService:
             }
         )
         return web.json_response(payload)
+
+    async def verify_ownership(self, request: web.Request) -> web.Response:
+        digest, session, _ = request[_SESSION_REQ_KEY]
+        data, error = await self._read_json(request)
+        if error is not None or data is None:
+            return error  # type: ignore[return-value]
+        actor = str(session["actor_id"])
+        identifier = data.get("challenge_id")
+        if not isinstance(identifier, str) or not 1 <= len(identifier) <= 64:
+            return _json_error("INVALID_CHALLENGE", "归属验证码请求格式不正确")
+        expected = self._ownership.pending(actor, digest, identifier)
+        if expected is None:
+            return _json_error("CHALLENGE_EXPIRED", "归属验证码已用或过期", 409)
+        identity = parse_public_reference(expected["pending"]["community_id"])
+        try:
+            profile = await self._fetcher.fetch(identity)
+        except ShiftypadPrivateError:
+            return _json_error("PRIVATE", "目标社区档案当前不可读", 403)
+        except ShiftypadUpstreamError:
+            return _json_error("UPSTREAM", "读取签名失败，请稍后重试", 502)
+        if not isinstance(profile, ShiftypadCommunityProfile):
+            return _json_error("SIGNATURE_UNAVAILABLE", "这个档案未提供个人签名", 409)
+        try:
+            self._cookie_session(request, touch=False)
+        except web.HTTPUnauthorized:
+            return _json_error("EXPIRED", "网页会话已过期", 401)
+        status = self._ownership.confirm(actor, digest, identifier, expected, identity, profile)
+        if status == "mismatch":
+            return _json_error("SIGNATURE_MISMATCH", "尚未读到完全匹配的公开签名", 409)
+        if status == "expired":
+            return _json_error("CHALLENGE_EXPIRED", "归属验证码已用或过期", 409)
+        return web.json_response({"ok": True, "community_ownership": self._ownership.status(actor)})
 
     async def bind(self, request: web.Request) -> web.Response:
         digest, session, sessions = request[_SESSION_REQ_KEY]
@@ -508,7 +564,7 @@ class ShiftypadWebService:
                     "status": state["status"],
                     "binding": state.get("binding"),
                 },
-                status=409 if outcome.error_code == "PRIVATE" else 502,
+                status=409 if outcome.error_code in {"PRIVATE", "COMMUNITY_ONLY"} else 502,
             )
         return web.json_response(
             {
@@ -549,6 +605,7 @@ class ShiftypadWebService:
                 web.get("/shiftypad/static/{name}", self.static_file),
                 web.get("/shiftypad/api/state", self.state_route),
                 web.post("/shiftypad/api/preview", self.preview),
+                web.post("/shiftypad/api/ownership/verify", self.verify_ownership),
                 web.post("/shiftypad/api/bind", self.bind),
                 web.post("/shiftypad/api/sync", self.sync),
                 web.post("/shiftypad/api/unbind", self.unbind),

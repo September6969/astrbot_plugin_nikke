@@ -367,13 +367,14 @@ class BlaBlaClient:
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
-            "Cookie": cookie,
             "Origin": "https://www.blablalink.com",
             "Referer": "https://www.blablalink.com/",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
         }
+        if cookie:
+            headers["Cookie"] = cookie
         client = await self._get_client()
         try:
             async with self._request_slots:
