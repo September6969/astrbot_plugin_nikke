@@ -513,7 +513,8 @@ class NikkeStore:
         with self._lock, self._connect() as conn:
             if expected is None:
                 result = conn.execute(
-                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",
+                    "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) "
+                    "DO UPDATE SET value=excluded.value WHERE settings.value='null'",
                     (key, payload),
                 )
             else:

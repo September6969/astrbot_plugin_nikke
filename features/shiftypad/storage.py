@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+import secrets
 from typing import Any, Mapping, Protocol
 
 from .fetcher import PublicProfileFetcher as ProfileFetcherPort
@@ -20,6 +21,7 @@ from .models import (
 )
 
 KEY_PREFIX = "shiftypad_readonly_v1:"
+MAX_SNAPSHOT_AGE = timedelta(hours=24)
 
 
 class SettingsStorePort(Protocol):
@@ -41,8 +43,9 @@ class SyncOutcome:
 
 
 class ShiftypadReadOnlyStore:
-    def __init__(self, store: SettingsStorePort, *, clock=None) -> None:
+    def __init__(self, store: SettingsStorePort, *, clock=None, game_enabled: bool = True) -> None:
         self._store = store
+        self._game_enabled = game_enabled
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _key(self, actor_id: str) -> str:
@@ -58,6 +61,8 @@ class ShiftypadReadOnlyStore:
         return current.astimezone(timezone.utc)
 
     def bind(self, actor_id: str, profile: ShiftypadProfile) -> ReadonlyBinding:
+        if not self._game_enabled:
+            raise ValueError("ShiftyPad 游戏资料功能尚未启用")
         if not isinstance(profile, ShiftypadProfile):
             raise ValueError("只读绑定需要公开档案快照")
         if not profile.identity.community_id:
@@ -76,6 +81,7 @@ class ShiftypadReadOnlyStore:
             last_error="",
             stale=False,
             sync_count=(existing.sync_count + 1) if same_identity else 1,
+            revision=secrets.token_hex(16),
         )
         self._store.set_setting(self._key(actor_id), binding.to_dict())
         return binding
@@ -101,32 +107,46 @@ class ShiftypadReadOnlyStore:
         max_age_hours: int = 24,
     ) -> ReadonlyBinding | None:
         """返回未 stale 且在时限内的本人只读快照；不返回他人数据。"""
-        binding = self.get(actor_id)
-        if binding is None or binding.stale:
-            return None
+        binding = self.get(actor_id) if self._game_enabled else None
+        return binding if self._snapshot_status(binding, timedelta(hours=max_age_hours)) == "fresh" else None
+
+    def _snapshot_status(
+        self, binding: ReadonlyBinding | None, max_age: timedelta = MAX_SNAPSHOT_AGE,
+    ) -> str:
+        if binding is None:
+            return "unbound"
+        if binding.stale:
+            return "stale"
         try:
             last = datetime.fromisoformat(binding.last_sync_at)
         except (TypeError, ValueError):
-            return None
+            return "expired"
         if last.tzinfo is None:
-            return None
+            return "expired"
         age = self._now() - last.astimezone(timezone.utc)
-        if age.total_seconds() < 0 or age > timedelta(hours=max_age_hours):
-            return None
-        return binding
+        return "fresh" if timedelta(0) <= age <= max_age else "expired"
 
     def status(self, actor_id: str) -> dict[str, Any]:
+        if not self._game_enabled:
+            return {"status": "disabled", "can_sync": False}
         binding = self.get(actor_id)
+        status = self._snapshot_status(binding)
         if binding is None:
-            return {"status": "unbound", "can_sync": False}
+            return {"status": status, "can_sync": False}
         return {
-            "status": "stale" if binding.stale else "ready",
+            "status": status,
             "can_sync": True,
-            "binding": binding.public_dict(),
+            "binding": binding.public_dict() if status == "fresh" else {
+                "last_sync_at": binding.last_sync_at,
+                "visibility": binding.profile.visibility,
+            },
             "last_error": binding.last_error,
         }
 
     async def sync(self, actor_id: str, fetcher: ProfileFetcherPort) -> SyncOutcome:
+        if not self._game_enabled:
+            return SyncOutcome(False, "disabled", False, error_code="GAME_DATA_DISABLED",
+                               message="ShiftyPad 游戏资料功能尚未启用")
         key = self._key(actor_id)
         expected = self._store.get_setting(key)
         binding = self._parse_binding(actor_id, expected)
@@ -155,12 +175,13 @@ class ShiftypadReadOnlyStore:
             last_error="",
             stale=False,
             sync_count=binding.sync_count + 1,
+            revision=binding.revision,
         )
         if not self._store.compare_and_set_setting(key, expected, updated.to_dict()):
             return self._superseded()
         return SyncOutcome(
             True,
-            "ready",
+            "fresh",
             changed,
             binding=updated,
             message="已更新公开快照" if changed else "公开快照无变化",
@@ -183,7 +204,10 @@ class ShiftypadReadOnlyStore:
             # 同一目标的明确撤销也适用于等待期间刚刷新的快照。
             expected = self._store.get_setting(key)
             latest = self._parse_binding(binding.actor_id, expected)
-            if latest is None or latest.profile.identity.community_id != binding.profile.identity.community_id:
+            if (
+                latest is None or latest.revision != binding.revision
+                or latest.profile.identity.community_id != binding.profile.identity.community_id
+            ):
                 return self._superseded()
             binding = latest
         updated = ReadonlyBinding(
@@ -194,6 +218,7 @@ class ShiftypadReadOnlyStore:
             last_error=f"{code}: {message}"[:240],
             stale=True,
             sync_count=binding.sync_count,
+            revision=binding.revision,
         )
         if not self._store.compare_and_set_setting(key, expected, updated.to_dict()):
             return self._superseded()

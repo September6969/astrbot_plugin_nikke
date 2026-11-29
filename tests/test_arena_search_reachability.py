@@ -370,16 +370,16 @@ async def test_private_manual_mark_reaches_template_and_is_labeled_everywhere(ar
         return reply.messages[0].text
 
     unmarked = await solve(ENEMY)
-    assert "建议 1" not in unmarked and "基础名单推测" in unmarked
+    assert "推荐方案 1：" not in unmarked and "基础名单推测" in unmarked
     marked = await solve(ENEMY + " 珍藏:海伦")
-    assert "建议 1 海伦 珍藏/" in marked
+    assert "推荐方案 1：海伦 珍藏 /" in marked
     assert "珍藏来源 手动标记：海伦 珍藏" in marked
     assert "珍藏形态 手动标记 1 名" in marked
     # 已手动标记的角色不得同时出现在「基础名单推测…未参与推荐」中。
     inferred = [line for line in marked.splitlines() if line.startswith("基础名单推测")]
     assert inferred and "海伦" not in inferred[0] and "贝伊" in inferred[0]
     separated = await solve(ENEMY + "/珍藏:海伦")
-    assert "建议 1 海伦 珍藏/" in separated and "珍藏形态 手动标记 1 名" in separated
+    assert "推荐方案 1：海伦 珍藏 /" in separated and "珍藏形态 手动标记 1 名" in separated
     result = await arena.analyze(ENEMY + " 珍藏:海伦", actor_id="a", owned=True)
     assert all(any("手动标记" in warning for warning in item.warnings) for item in result.recommendations)
 
@@ -408,7 +408,7 @@ async def test_three_team_import_accepts_mark_line(arena, value):
     handler = ArenaCommandHandler(arena, enabled=True)
     reply = await handler.handle(CommandContext(actor_id="a", is_private_chat=True,
                                                 parameters={"action": "三队导入", "value": value}))
-    assert "第 3 场对位" in reply.messages[0].text
+    assert "第 3 场\n敌方：" in reply.messages[0].text
     assert "珍藏形态 手动标记 2 名" in reply.messages[0].text
 
 
@@ -418,7 +418,7 @@ async def test_group_three_team_import_ignores_marks_with_explicit_note(arena):
     value = "\n".join((*THREE_TEAMS, "珍藏:海伦,牡丹"))
     reply = await handler.handle(CommandContext(actor_id="a", parameters={"action": "三队导入", "value": value}))
     text = reply.messages[0].text
-    assert "第 3 场对位" in text and "公开沙盒已包含全部珍藏形态，珍藏标记未使用。" in text
+    assert "第 3 场\n敌方：" in text and "公开沙盒已包含全部珍藏形态，珍藏标记未使用。" in text
 
 
 @pytest.mark.asyncio

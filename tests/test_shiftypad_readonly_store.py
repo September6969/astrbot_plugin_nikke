@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -112,7 +112,7 @@ async def test_private_removes_game_data_while_upstream_failure_keeps_stale_snap
     assert revoked.nikke_count is None and revoked.characters == ()
     assert revoked.identity.community_id == OPENID and revoked.identity.game_uid == ""
     assert readonly.fresh_binding("user-a") is None
-    assert readonly.status("user-a")["binding"]["characters"] == []
+    assert "characters" not in readonly.status("user-a")["binding"]
 
     readonly.bind("user-a", make_profile())
     upstream = await readonly.sync(
@@ -145,7 +145,7 @@ async def test_late_sync_cannot_restore_game_data_after_private_response() -> No
     release.set()
     assert (await earlier).error_code == "SUPERSEDED"
     assert readonly.fresh_binding("user-a") is None
-    assert readonly.status("user-a")["binding"]["level"] is None
+    assert "level" not in readonly.status("user-a")["binding"]
 
 
 @pytest.mark.asyncio
@@ -170,7 +170,7 @@ async def test_sync_without_binding_and_roster_snapshot() -> None:
 
     readonly.bind("user-a", make_profile())
     assert readonly.roster_snapshot("user-a") == ()
-    assert readonly.status("user-a")["status"] == "ready"
+    assert readonly.status("user-a")["status"] == "fresh"
     assert readonly.status("user-a")["can_sync"] is True
 
 
@@ -198,3 +198,24 @@ def test_rebind_different_openid_resets_bound_at_and_sync_count() -> None:
     rebound = readonly.bind("user-a", other)
     assert rebound.bound_at != first.bound_at
     assert rebound.sync_count == 1
+
+
+def test_expired_or_disabled_game_snapshot_is_unavailable_to_state_and_roster():
+    now = [datetime(2026, 11, 23, tzinfo=timezone.utc)]
+    records = MemoryStore()
+    readonly = ShiftypadReadOnlyStore(records, clock=lambda: now[0])
+    readonly.bind("actor", make_profile())
+    assert readonly.status("actor")["status"] == "fresh"
+    assert readonly.fresh_binding("actor")
+    now[0] += timedelta(days=1, seconds=1)
+    state = readonly.status("actor")
+    assert state["status"] == "expired"
+    assert "level" not in state["binding"]
+    assert readonly.fresh_binding("actor") is None
+
+    disabled = ShiftypadReadOnlyStore(records, clock=lambda: now[0], game_enabled=False)
+    assert disabled.status("actor") == {"status": "disabled", "can_sync": False}
+    assert disabled.fresh_binding("actor") is None
+    assert disabled.roster_snapshot("actor") == ()
+    with pytest.raises(ValueError, match="游戏资料功能尚未启用"):
+        disabled.bind("actor", make_profile())

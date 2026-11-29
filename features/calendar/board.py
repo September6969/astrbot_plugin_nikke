@@ -283,13 +283,18 @@ def render_board(board: Board) -> str:
         lines.extend(("", f"【{group}】"))
         for item in rows:
             lines.append(f"• {item.title}")
-            rate_suffix = f" · 概率 {item.up_rate}" if item.up_rate else ""
+            rate_suffix = ""
+            if group == "卡池":
+                if item.up_rate_missing:
+                    rate_suffix = " · UP 概率：上游未提供（缺失）"
+                elif item.up_rate:
+                    rate_suffix = f" · UP 概率：{item.up_rate}"
             lines.append(
                 f"  {item.status}｜{item.start_display} → {item.end_display}"
                 f"｜{item.countdown}{rate_suffix}"
             )
     if board.up_rate_missing:
-        lines.extend(("", "💡 官方日程不含卡池概率数据，具体概率以游戏内为准。"))
+        lines.extend(("", "💡 未提供的卡池概率以游戏内为准。"))
     return "\n".join(lines)
 
 

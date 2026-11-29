@@ -48,3 +48,55 @@ def test_ownership_challenge_expires_even_if_signature_matches(tmp_path):
 
     assert ownership.confirm(*args, expected, target, profile) == "expired"
     assert ownership.status("qq-a")["verified"] is False
+
+
+def test_sqlite_cas_initializes_missing_and_json_null_without_overwriting_update(tmp_path):
+    left = NikkeStore(tmp_path)
+    right = NikkeStore(tmp_path)
+    assert left.compare_and_set_setting("absent", None, {"initial": True})
+    left.set_setting("existing", None)
+
+    barrier = Barrier(2)
+
+    def initialize(pair):
+        store, value = pair
+        barrier.wait(timeout=5)
+        return store.compare_and_set_setting("existing", None, {"value": value})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(initialize, [(left, 1), (right, 2)])) == [False, True]
+    assert right.get_setting("existing") in ({"value": 1}, {"value": 2})
+
+
+def test_sqlite_ownership_revoke_clears_challenge_and_allows_new_target(tmp_path):
+    left_store = NikkeStore(tmp_path)
+    left = CommunityOwnership(left_store, lambda: 1000)
+    right = CommunityOwnership(NikkeStore(tmp_path), lambda: 1000)
+    a = parse_public_reference("18490000000000000001")
+    b = parse_public_reference("18490000000000000002")
+    left_store.set_setting(left._key("actor"), None)
+
+    def issue_and_confirm(target):
+        issued = left.issue("actor", "session", target)
+        assert issued is not None
+        args = ("actor", "session", issued["id"])
+        expected = left.pending(*args)
+        assert expected is not None
+        profile = ShiftypadCommunityProfile("样本", issued["code"])
+        assert left.confirm(*args, expected, target, profile) == "verified"
+
+    issue_and_confirm(a)
+    assert right.status("actor")["community_uid_suffix"] == "0001"
+    pending = left.issue("actor", "session", b)
+    assert pending is not None
+    args = ("actor", "session", pending["id"])
+    before_revoke = left.pending(*args)
+    assert before_revoke is not None
+    assert right.revoke("actor")
+    assert not left.status("actor")["verified"]
+    assert not left.status("actor")["can_revoke"]
+    assert left.confirm(*args, before_revoke, b, ShiftypadCommunityProfile("样本", pending["code"])) == "expired"
+    assert left.issue("actor", "session", b, expected=before_revoke) is None
+
+    issue_and_confirm(b)
+    assert right.status("actor")["community_uid_suffix"] == "0002"

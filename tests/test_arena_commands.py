@@ -21,13 +21,18 @@ ENEMY = "红莲/豺狼/布兰儿/桑迪/特蕾娜"
 
 @pytest.mark.asyncio
 async def test_group_public_never_reads_personal_roster(arena):
-    async def fail(_actor):
+    calls = []
+
+    async def fail(actor):
+        calls.append(actor)
         raise AssertionError("群聊不应读取私人名单")
+
     arena.roster = SimpleNamespace(owned=fail)
     handler = ArenaCommandHandler(arena, enabled=True)
     reply = await handler.handle(CommandContext(actor_id="a", parameters={"action": "解队", "value": ENEMY}))
     assert "全角色沙盒" in reply.messages[0].text
-    assert reply.messages[0].text.count("建议 ") == 3
+    assert sum(line.startswith("推荐方案 ") for line in reply.messages[0].text.splitlines()) == 3
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -104,7 +109,7 @@ async def test_raw_message_preserves_full_english_names(arena):
     event.message_str = "/妮姬 竞技场 解队 Scarlet / Jackal / Blanc / Centi / Trina"
     results = [item async for item in plugin.nikke(event, "竞技场", "解队", "Scarlet")]
     assert "竞技场解队" in results[0][1]
-    assert "红莲/豺狼/布兰儿/桑迪/特蕾娜" in results[0][1]
+    assert "敌方 P1–P5：红莲 / 豺狼 / 布兰儿 / 桑迪 / 特蕾娜" in results[0][1]
 
 
 @pytest.mark.asyncio
@@ -112,7 +117,7 @@ async def test_raw_message_preserves_full_english_names(arena):
     ("妮姬　竞技场　解队　Scarlet ／ Jackal ／ Blanc ／ Centi ／ Trina", "竞技场解队"),
     ("nikke arena solve 红莲／豺狼／布兰儿／桑迪／特蕾娜", "竞技场解队"),
     ("妮姬 竞技场 三队导入\n" + ENEMY + "\n"
-     "诺雅/饼干/爱丽丝/丽塔/普丽瓦蒂\n阿妮斯/拉毗/尼恩/露菲/哈兰", "第 3 场对位"),
+     "诺雅/饼干/爱丽丝/丽塔/普丽瓦蒂\n阿妮斯/拉毗/尼恩/露菲/哈兰", "第 3 场\n敌方：阿妮斯 / 拉毗 / 尼恩 / 露菲 / 哈兰"),
 ])
 async def test_astrbot_filter_delivers_complete_arena_payload(arena, message, expected):
     class FilterEvent(Event):

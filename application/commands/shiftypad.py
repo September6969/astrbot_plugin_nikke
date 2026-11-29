@@ -85,17 +85,22 @@ class ShiftypadCommandHandler(ToolboxDomainHandler):
         if readonly is None:
             return "该功能暂未开启。"
         status = readonly.status(context.actor_id)
+        if status.get("status") == "disabled":
+            return "ShiftyPad 游戏资料尚未启用。社区账号归属可在私聊导入页查看。"
         if status.get("status") == "unbound":
             return (
                 "你还没有导入过 ShiftyPad 公开档案。\n"
                 "私聊发送 /妮姬 我的妮姬 导入 获取导入链接。"
             )
         binding = status.get("binding") or {}
-        raw_status = str(status.get("status") or "")
-        status_label = {
-            "fresh": "正常",
-            "stale": "已过期（建议重新导入）",
-        }.get(raw_status, raw_status or "未知")
+        raw_status = status.get("status")
+        if raw_status in {"stale", "expired"}:
+            message = "ShiftyPad 公开档案已过期。" if raw_status == "expired" else "ShiftyPad 公开档案暂不可用。"
+            hint = status.get("last_error")
+            return f"{message}\n最近提示：{hint}" if hint else message
+        if raw_status != "fresh":
+            return "ShiftyPad 公开档案暂不可用。"
+        status_label = "正常"
         lines = [
             "【ShiftyPad 公开档案】",
             f"昵称：{binding.get('nickname') or '未知'}",

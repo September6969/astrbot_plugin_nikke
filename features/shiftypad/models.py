@@ -233,6 +233,7 @@ class ReadonlyBinding:
     last_error: str = ""
     stale: bool = False
     sync_count: int = 1
+    revision: str = ""
 
     def public_dict(self) -> dict[str, Any]:
         data = self.profile.to_dict()
@@ -249,6 +250,7 @@ class ReadonlyBinding:
 
     def to_dict(self) -> dict[str, Any]:
         data = self.public_dict()
+        data["revision"] = self.revision
         data["identity"] = {
             "openid": self.profile.identity.community_id,
             "uid": self.profile.identity.game_uid,
@@ -273,6 +275,7 @@ class ReadonlyBinding:
             last_error=str(data.get("last_error") or ""),
             stale=bool(data.get("stale")),
             sync_count=int(data.get("sync_count") or 1),
+            revision=str(data.get("revision") or ""),
         )
 
 

@@ -84,6 +84,7 @@ async def test_long_result_pages_publish_together_or_fall_back(arena, fail_secon
     ))
     if fail_second:
         reply, = result.messages
-        assert isinstance(reply, TextReply) and "第 3 场对位" in reply.text
+        assert isinstance(reply, TextReply) and "第 3 场\n敌方：" in reply.text
+        assert arena.analyzer.provenance.version[:7] in reply.text
     else:
         assert result.messages == tuple(ImageReply(f"test-{index}.png") for index in range(1, len(pages) + 1))

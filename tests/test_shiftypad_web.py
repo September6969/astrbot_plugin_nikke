@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from datetime import datetime, timezone
 
 import pytest
@@ -16,7 +18,6 @@ from astrbot_plugin_nikke.features.shiftypad.identity import (
 from astrbot_plugin_nikke.features.shiftypad.models import (
     ShiftypadCommunityProfile,
     ShiftypadIdentity,
-    ShiftypadPrivateError,
     ShiftypadProfile,
     ShiftypadUpstreamError,
 )
@@ -24,6 +25,7 @@ from astrbot_plugin_nikke.features.shiftypad.storage import ShiftypadReadOnlySto
 from astrbot_plugin_nikke.integrations.web.shiftypad_service import (
     COOKIE,
     CSRF_HEADER,
+    SESSIONS_KEY,
     ShiftypadWebService,
 )
 
@@ -97,7 +99,7 @@ class FakeFetcher:
 
 async def build(clock, *, enabled_box=None, session_ttl: int = 3600, access_log=object()):
     store = MemoryStore()
-    readonly = ShiftypadReadOnlyStore(store, clock=lambda: datetime.now(timezone.utc))
+    readonly = ShiftypadReadOnlyStore(store, clock=lambda: datetime.now(timezone.utc), game_enabled=False)
     fetcher = FakeFetcher()
     flag = enabled_box if enabled_box is not None else [True]
     service = ShiftypadWebService(
@@ -165,17 +167,14 @@ async def test_community_preview_cannot_bind_or_refresh_game_roster() -> None:
         assert OPENID not in str(data)
 
         bind = await client.post("/shiftypad/api/bind", headers=headers, json={})
-        assert (await bind.json())["code"] == "PREVIEW_EXPIRED"
+        assert (await bind.json())["code"] == "GAME_DATA_DISABLED"
         assert readonly.get("user-a") is None
 
-        old_binding = readonly.bind("user-a", profile())
+        calls = fetcher.calls
         sync = await client.post("/shiftypad/api/sync", headers=headers, json={})
-        data = await sync.json()
-        assert sync.status == 409
-        assert data["ok"] is False and data["code"] == "COMMUNITY_ONLY"
-        saved = readonly.get("user-a")
-        assert saved is not None and saved.profile == old_binding.profile
-        assert readonly.fresh_binding("user-a") is None
+        assert sync.status == 403
+        assert (await sync.json())["code"] == "GAME_DATA_DISABLED"
+        assert fetcher.calls == calls
         assert readonly.roster_snapshot("user-a") == ()
     finally:
         await client.close()
@@ -219,9 +218,9 @@ async def test_community_ownership_is_scoped_and_independent_of_roster() -> None
 
 
 @pytest.mark.asyncio
-async def test_open_claim_preview_bind_sync_unbind_and_csp() -> None:
+async def test_open_claim_rejects_legacy_game_preview_and_allows_cleanup() -> None:
     clock = [1000.0]
-    client, service, _, fetcher, _ = await build(lambda: clock[0])
+    client, service, store, fetcher, readonly = await build(lambda: clock[0])
     try:
         link = service.create_link("user-a")
         assert link.startswith(f"{ORIGIN}/shiftypad/open/")
@@ -252,7 +251,8 @@ async def test_open_claim_preview_bind_sync_unbind_and_csp() -> None:
 
         state = await client.get("/shiftypad/api/state", headers={"Cookie": headers["Cookie"]})
         body = await state.json()
-        assert body["ok"] and body["status"] == "unbound"
+        assert body["ok"] and body["status"] == "disabled"
+        assert body["game_data_enabled"] is False
         assert body["uid_standalone_supported"] is False
 
         no_confirm = await client.post(
@@ -281,46 +281,30 @@ async def test_open_claim_preview_bind_sync_unbind_and_csp() -> None:
                 "confirmed_public": True,
             },
         )
-        assert preview.status == 200
-        preview_body = await preview.json()
-        assert preview_body["nickname"] == "公开昵称"
-        assert "openid" not in preview_body.get("identity", {})
+        assert preview.status == 403
+        assert (await preview.json())["code"] == "GAME_DATA_DISABLED"
 
-        bound = await client.post(
-            "/shiftypad/api/bind",
-            headers=headers,
-            json={"preview_id": preview_body["preview_id"]},
-        )
-        assert bound.status == 200
-        assert (await bound.json())["status"]["nickname"] == "公开昵称"
-        bound_state = await client.get("/shiftypad/api/state", headers={"Cookie": headers["Cookie"]})
-        assert OPENID not in await bound_state.text()
+        # 注入旧版本生成的待确认预览，选用真实的当前会话和 CSRF。
+        session_token = headers["Cookie"].split("=", 1)[1]
+        digest = hashlib.sha256(session_token.encode()).hexdigest()
+        sessions = store.get_setting(SESSIONS_KEY)
+        sessions[digest]["preview"] = {"id": "historic", "profile": profile().to_dict(), "expires_at": 1200}
+        store.set_setting(SESSIONS_KEY, sessions)
+        bound = await client.post("/shiftypad/api/bind", headers=headers, json={"preview_id": "historic"})
+        assert bound.status == 403
+        assert (await bound.json())["code"] == "GAME_DATA_DISABLED"
+        assert readonly.get("user-a") is None
+        assert "preview" not in store.get_setting(SESSIONS_KEY)[digest]
 
-        fetcher.value = profile("新昵称", 301)
-        synced = await client.post("/shiftypad/api/sync", headers=headers, json={})
-        assert synced.status == 200
-        assert (await synced.json())["binding"]["level"] == 301
-
-        fetcher.error = ShiftypadPrivateError("公开开关已关闭")
-        stale = await client.post("/shiftypad/api/sync", headers=headers, json={})
-        assert stale.status == 409
-        revoked = await stale.json()
-        assert revoked["code"] == "PRIVATE"
-        assert revoked["binding"]["level"] is None
-        assert revoked["binding"]["characters"] == []
-        assert "新昵称" not in str(revoked)
-
-        # stale 状态依然允许重试恢复。
-        fetcher.error = None
-        fetcher.value = profile("恢复昵称", 302)
-        recovered = await client.post("/shiftypad/api/sync", headers=headers, json={})
-        assert recovered.status == 200
-        assert (await recovered.json())["status"] == "ready"
-
+        ShiftypadReadOnlyStore(store).bind("user-a", profile())
+        state = await client.get("/shiftypad/api/state", headers=headers)
+        data = await state.json()
+        assert data["status"] == "disabled"
+        assert data["can_remove_game_snapshot"] and data["binding"] is None
+        assert readonly.fresh_binding("user-a") is None
         unbound = await client.post("/shiftypad/api/unbind", headers=headers, json={})
         assert unbound.status == 200
-        final_state = await client.get("/shiftypad/api/state", headers={"Cookie": headers["Cookie"]})
-        assert (await final_state.json())["status"] == "unbound"
+        assert readonly.get("user-a") is None
     finally:
         await client.close()
 
@@ -368,9 +352,10 @@ async def test_security_boundaries_origin_csrf_body_limit_and_disable_switch() -
             headers=headers_a,
             json={"uid": "123456789", "server": "na", "public_ref": official_share_url(OPENID), "confirmed_public": True},
         )
-        pid = (await ok_p.json())["preview_id"]
-        assert (await client.post("/shiftypad/api/bind", headers=headers_a, json={"preview_id": pid})).status == 200
-        assert (await (await client.get("/shiftypad/api/state", headers={"Cookie": headers_b["Cookie"]})).json())["status"] == "unbound"
+        assert (await ok_p.json())["code"] == "GAME_DATA_DISABLED"
+        assert (await client.post("/shiftypad/api/bind", headers=headers_a, json={"preview_id": "historic"})).status == 403
+        state_b = await client.get("/shiftypad/api/state", headers={"Cookie": headers_b["Cookie"]})
+        assert (await state_b.json())["status"] == "disabled"
 
         # 会话过期后不可用。
         clock[0] += 601
@@ -386,7 +371,7 @@ async def test_security_boundaries_origin_csrf_body_limit_and_disable_switch() -
 
 
 @pytest.mark.asyncio
-async def test_upstream_failure_and_preview_mismatch_are_explicit() -> None:
+async def test_upstream_failure_does_not_open_game_bind() -> None:
     clock = [1000.0]
     client, service, _, fetcher, _ = await build(lambda: clock[0])
     try:
@@ -400,20 +385,108 @@ async def test_upstream_failure_and_preview_mismatch_are_explicit() -> None:
         assert failed.status == 502
         assert (await failed.json())["code"] == "UPSTREAM"
 
-        fetcher.error = None
-        ok = await client.post(
-            "/shiftypad/api/preview",
-            headers=headers,
-            json={"uid": "", "server": "", "public_ref": official_share_url(OPENID), "confirmed_public": True},
-        )
-        body = await ok.json()
-        mismatch = await client.post(
-            "/shiftypad/api/bind", headers=headers, json={"preview_id": "wrong"}
-        )
-        assert mismatch.status == 400
-        assert (await mismatch.json())["code"] == "PREVIEW_MISMATCH"
-        assert body["preview_id"] != "wrong"
+        result = await client.post("/shiftypad/api/bind", headers=headers, json={"preview_id": "wrong"})
+        assert result.status == 403
+        assert (await result.json())["code"] == "GAME_DATA_DISABLED"
     finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["preview", "verify"])
+@pytest.mark.parametrize("interruption", ["revoke", "expiry", "disable", "rebind_gate", "ownership"])
+async def test_interrupted_async_ownership_request_cannot_write_back(phase, interruption) -> None:
+    clock = [1000]
+    enabled = [True]
+    client, service, store, fetcher, readonly = await build(
+        lambda: clock[0], enabled_box=enabled, session_ttl=30,
+    )
+    release = asyncio.Event()
+    try:
+        headers = await claim_headers(client, token_from(service.create_link("user-a")))
+        body = {"public_ref": official_share_url(OPENID), "confirmed_public": True, "request_ownership": True}
+        if phase == "verify":
+            fetcher.value = ShiftypadCommunityProfile(username="样本", signature="")
+            initial = await client.post("/shiftypad/api/preview", headers=headers, json=body)
+            challenge = (await initial.json())["ownership_challenge"]
+            returned = ShiftypadCommunityProfile(username="样本", signature=challenge["code"])
+            url = "/shiftypad/api/ownership/verify"
+            body = {"challenge_id": challenge["id"]}
+        else:
+            url = "/shiftypad/api/preview"
+            returned = ShiftypadCommunityProfile(username="样本", signature="")
+
+        entered = asyncio.Event()
+
+        async def blocked(_target):
+            entered.set()
+            await release.wait()
+            return returned
+
+        fetcher.fetch = blocked
+        pending = asyncio.create_task(client.post(url, headers=headers, json=body))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        if interruption == "revoke":
+            assert (await client.post("/shiftypad/api/revoke", headers=headers, json={})).status == 200
+        elif interruption == "expiry":
+            clock[0] += 31
+        elif interruption in {"disable", "rebind_gate"}:
+            enabled[0] = False
+            if interruption == "rebind_gate":
+                assert not service.active()
+                enabled[0] = True
+                await claim_headers(client, token_from(service.create_link("user-b")))
+        else:
+            assert (await client.post("/shiftypad/api/ownership/revoke", headers=headers, json={})).status == 200
+        release.set()
+        response = await asyncio.wait_for(pending, timeout=3)
+        expected = {
+            "revoke": "EXPIRED", "expiry": "EXPIRED", "disable": "DISABLED", "rebind_gate": "EXPIRED",
+            "ownership": "CHALLENGE_CONFLICT" if phase == "preview" else "CHALLENGE_EXPIRED",
+        }
+        data = await response.json()
+        assert data["code"] == expected[interruption]
+        assert "ownership_challenge" not in data and "nickname" not in data
+        assert not service._ownership.status("user-a")["verified"]
+        assert readonly.get("user-a") is None
+        if interruption in {"revoke", "disable", "rebind_gate"}:
+            sessions = store.get_setting(SESSIONS_KEY) or {}
+            assert all(row["actor_id"] != "user-a" for row in sessions.values())
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_revoked_ownership_cannot_gain_challenge_from_delayed_request_body() -> None:
+    client, service, _, fetcher, _ = await build(lambda: 1000)
+    release = asyncio.Event()
+    try:
+        headers = await claim_headers(client, token_from(service.create_link("user-a")))
+        fetcher.value = ShiftypadCommunityProfile(username="样本", signature="")
+        entered = asyncio.Event()
+        original = service._read_json
+
+        async def blocked(request):
+            if request.path.endswith("/preview"):
+                entered.set()
+                await release.wait()
+            return await original(request)
+
+        service._read_json = blocked
+        preview = asyncio.create_task(client.post(
+            "/shiftypad/api/preview", headers=headers,
+            json={"public_ref": OPENID, "request_ownership": True, "confirmed_public": True},
+        ))
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        revoked = await client.post("/shiftypad/api/ownership/revoke", headers=headers, json={})
+        assert revoked.status == 200
+        release.set()
+        response = await asyncio.wait_for(preview, timeout=3)
+        assert (await response.json())["code"] == "CHALLENGE_CONFLICT"
+        assert not service._ownership.status("user-a")["can_revoke"]
+    finally:
+        release.set()
         await client.close()
 
 

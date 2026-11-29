@@ -11,12 +11,16 @@
 <body>
 <main>
   <h1>ShiftyPad 只读导入</h1>
-  <p><span class="badge">只读</span> 不登录、不写入游戏账号；仅导入你本人确认公开的档案。</p>
+  <p><span class="badge">只读</span> 不登录、不写入游戏账号；可查看社区资料及验证社区账号归属。</p>
   <noscript>本页面需要启用 JavaScript。</noscript>
   <div id="msg" class="muted">正在读取会话状态…</div>
-  <div id="bound" class="card" hidden></div>
+  <div class="row">
+    <button id="ownership-revoke" class="danger" type="button" hidden>解除社区账号关联</button>
+    <button id="game-unbind" class="danger" type="button" hidden>清除旧游戏快照</button>
+    <button id="session-revoke" class="secondary" type="button" hidden>结束网页会话</button>
+  </div>
   <div id="form-wrap">
-    <div class="warn">数字 UID 与 ShiftyPad 的长 OpenID 不是同一种 ID。仅填数字 UID 时，只有运营者已导入可信映射才能继续；否则请粘贴本人官方 ShiftyPad 公开链接。<br>本流程不验证账号所有权，只保存明确标注的公开只读快照，不授予登录或私有权限。</div>
+    <div class="warn">数字 UID 与 ShiftyPad 的长 OpenID 不是同一种 ID。仅填数字 UID 时，只有运营者已导入可信映射才能继续；否则请粘贴本人官方 ShiftyPad 公开链接。<br>通过个人签名可验证社区账号归属，游戏资料功能尚未启用。</div>
     <label for="uid">游戏 UID（数字，仅本人标注）</label>
     <input id="uid" inputmode="numeric" autocomplete="off" placeholder="例如 123456789">
     <label for="server">区服</label>
