@@ -1,104 +1,139 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ShiftyPad 官方公开档案抓取合同：白名单字段、公开开关与失败边界。"""
+"""验证官方社区档案的脱敏实测结构和访问边界。"""
 
 from __future__ import annotations
+
+import secrets
 
 import httpx
 import pytest
 
 from astrbot_plugin_nikke.features.shiftypad.fetcher import parse_public_profile
-from astrbot_plugin_nikke.integrations.shiftypad.official import (
-    ENDPOINT,
-    OfficialPublicProfileFetcher,
-)
 from astrbot_plugin_nikke.features.shiftypad.models import (
+    ShiftypadCommunityProfile,
     ShiftypadIdentity,
     ShiftypadPrivateError,
     ShiftypadUpstreamError,
 )
+from astrbot_plugin_nikke.integrations.shiftypad.official import (
+    ENDPOINT,
+    OfficialPublicProfileFetcher,
+)
 
-OPENID = "12345-1234567890"
-
-
-def identity() -> ShiftypadIdentity:
-    return ShiftypadIdentity(
-        openid=OPENID, uid="123456789", server="na",
-        source_url="https://www.blablalink.com/shiftyspad/home",
-    )
+OPENID = "29080-1849000000000000001"
 
 
-def payload() -> dict:
+def community_payload() -> dict:
+    # 保留实测响应中用到的字段及类型，替换账号标识和社区资料。
     return {
         "code": 0,
+        "code_type": 0,
+        "msg": "ok",
         "data": {
-            "nickname": "公开昵称",
-            "level": 333,
-            "team_combat": 355847,
-            "character_count": 2,
-            "synchro_level": 248,
-            "campaign": {"normal": {"stage": "40-35"}, "hard": {"stage": "19-14"}},
-            "shiftyspad_settings": {"show_nikke_info": 1, "show_outpost_info": 1},
-            "characters": [
-                {"name_code": 1001, "lv": 200, "grade": 2, "combat": 120000},
-                {"name_code": 1002, "lv": 180, "grade": 0, "combat": 90000},
-            ],
-            "intl_openid": "must-not-leak",
+            "info": {
+                "intl_openid": OPENID,
+                "area_id": "",
+                "remark": "",
+                "audit_remark": "",
+                "is_audit_remark": False,
+                "username": "  社区昵称  ",
+                "role_name": "游戏角色名",
+                "avatar": "",
+            },
         },
     }
 
 
-def test_parse_keeps_minimal_public_snapshot() -> None:
-    profile = parse_public_profile(payload(), identity())
-    assert profile.nickname == "公开昵称"
-    assert profile.level == 333
-    assert profile.team_combat == 355847
-    assert profile.nikke_count == 2
-    assert profile.synchro_level == 248
-    assert profile.normal_stage == "40-35"
-    assert profile.characters[0].name_code == "1001"
-    assert profile.visibility == "public"
-    assert "must-not-leak" not in str(profile.to_dict(include_identity=False))
+def test_parse_keeps_community_fields_separate_from_game_data() -> None:
+    identity = ShiftypadIdentity(openid=OPENID, uid="123456789", server="jp")
+    response = community_payload()
+    response["data"]["shiftyspad_settings"] = {"show_nikke_info": 1, "show_outpost_info": 1}
+    response["data"]["characters"] = [{"name_code": 1001, "grade": 3}]
+
+    profile = parse_public_profile(response, identity)
+
+    assert isinstance(profile, ShiftypadCommunityProfile)
+    assert profile == ShiftypadCommunityProfile(username="社区昵称", signature="")
+    assert not hasattr(profile, "characters")
 
 
-def test_private_switch_or_missing_nickname_fails_explicitly() -> None:
-    private = payload()
-    private["data"]["shiftyspad_settings"]["show_nikke_info"] = 0
-    with pytest.raises(ShiftypadPrivateError, match="未公开"):
-        parse_public_profile(private, identity())
+def test_signature_challenge_uses_only_exact_published_remark_for_the_target() -> None:
+    challenge = secrets.token_hex(16)
+    identity = ShiftypadIdentity(openid=OPENID)
+    payload = community_payload()
+    info = payload["data"]["info"]
 
-    missing = payload()
-    missing["data"].pop("nickname")
-    with pytest.raises(ShiftypadUpstreamError, match="缺少昵称"):
-        parse_public_profile(missing, identity())
+    assert not parse_public_profile(payload, identity).matches_signature(challenge)
+    info.update(audit_remark=challenge, is_audit_remark=True)
+    assert not parse_public_profile(payload, identity).matches_signature(challenge)
 
-    upstream = {"code": 500, "msg": "server error"}
-    with pytest.raises(ShiftypadUpstreamError):
-        parse_public_profile(upstream, identity())
+    info["remark"] = f"我的签名 {challenge}"
+    assert not parse_public_profile(payload, identity).matches_signature(challenge)
+    info["remark"] = challenge
+    assert parse_public_profile(payload, identity).matches_signature(challenge)
+    assert not parse_public_profile(payload, identity).matches_signature("")
+    assert not parse_public_profile(payload, identity).matches_signature(challenge + "0")
+
+    with pytest.raises(ShiftypadUpstreamError, match="身份"):
+        parse_public_profile(payload, ShiftypadIdentity(openid="29080-1849000000000000002"))
+
+    del info["remark"]
+    assert parse_public_profile(payload, identity).signature is None
+    assert not parse_public_profile(payload, identity).matches_signature(challenge)
+
+
+@pytest.mark.parametrize("returned_id", [None, "29080-1849000000000000002", "1849000000000000001"])
+def test_parse_rejects_missing_or_different_community_identity(returned_id: str | None) -> None:
+    response = community_payload()
+    response["data"]["info"]["intl_openid"] = returned_id
+
+    with pytest.raises(ShiftypadUpstreamError, match="身份"):
+        parse_public_profile(response, ShiftypadIdentity(openid=OPENID))
+
+
+def test_parse_rejects_unverified_payload_even_if_it_looks_like_a_roster() -> None:
+    response = {"code": 0, "data": {"nickname": "测试", "characters": [{"name_code": 1001}]}}
+    with pytest.raises(ShiftypadUpstreamError, match="缺少社区资料"):
+        parse_public_profile(response, ShiftypadIdentity(openid=OPENID))
+
+
+@pytest.mark.parametrize("code", [None, False, 1200103, 300001])
+def test_parse_requires_a_success_business_code(code: int | None) -> None:
+    response = community_payload()
+    response["code"] = code
+
+    with pytest.raises(ShiftypadUpstreamError, match="接口返回失败"):
+        parse_public_profile(response, ShiftypadIdentity(openid=OPENID))
 
 
 @pytest.mark.asyncio
-async def test_fetcher_maps_http_statuses_without_cookies() -> None:
+async def test_fetcher_parses_real_response_shape_without_credentials() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if "private" in request.content.decode():
-            return httpx.Response(403, json={"error": "private"})
-        return httpx.Response(200, json=payload())
+        return httpx.Response(
+            200, json=community_payload(), headers={"Content-Type": "text/plain; charset=utf-8"}
+        )
 
     fetcher = OfficialPublicProfileFetcher(transport=httpx.MockTransport(handler))
-    profile = await fetcher.fetch(identity())
-    assert profile.nickname == "公开昵称"
+    profile = await fetcher.fetch(ShiftypadIdentity(openid=OPENID))
+
+    assert profile.username == "社区昵称"
     assert requests[0].url == ENDPOINT
     assert "Cookie" not in requests[0].headers
-    assert b"intl_openid" in requests[0].content
+    assert "Authorization" not in requests[0].headers
+    assert requests[0].content == b'{"intl_openid":"29080-1849000000000000001"}'
 
-    private_identity = ShiftypadIdentity(openid="99999-9999999999")
+
+def test_explicit_private_business_response_remains_distinct_from_http_denial() -> None:
     with pytest.raises(ShiftypadPrivateError):
-        await OfficialPublicProfileFetcher(
-            transport=httpx.MockTransport(lambda request: httpx.Response(403))
-        ).fetch(private_identity)
+        parse_public_profile({"code": 1301002, "msg": "profile is private"}, ShiftypadIdentity(openid=OPENID))
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+@pytest.mark.asyncio
+async def test_fetcher_does_not_treat_http_failure_as_confirmed_privacy(status: int) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
     with pytest.raises(ShiftypadUpstreamError):
-        await OfficialPublicProfileFetcher(
-            transport=httpx.MockTransport(lambda request: httpx.Response(404))
-        ).fetch(private_identity)
+        await OfficialPublicProfileFetcher(transport=transport).fetch(ShiftypadIdentity(openid=OPENID))

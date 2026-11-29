@@ -25,7 +25,8 @@ def source_text(result: ArenaAnalysis) -> str:
     provenance = result.data_status
     source = provenance.source.rstrip("/").rsplit("/", 1)[-1]
     date = result.snapshot_date or "未知日期"
-    return f"{source} · {date}"
+    version = provenance.version[:7] or "未知版本"
+    return f"{source} · {date} · {version}"
 
 
 def analysis_text(result: ArenaAnalysis) -> str:
@@ -34,6 +35,7 @@ def analysis_text(result: ArenaAnalysis) -> str:
         "敌方 P1–P5：" + " / ".join(char.name for char in result.enemy.characters),
         "敌方爆裂轴：" + chain_text(result.chain),
         "敌方充能：" + speed_text(result.speed),
+        "规则数据：" + source_text(result),
     ]
     for index, item in enumerate(result.recommendations[:3], 1):
         lines.extend((
@@ -49,6 +51,8 @@ def analysis_text(result: ArenaAnalysis) -> str:
 
 def three_team_text(result: ArenaThreeTeamPlan) -> str:
     lines = ["【竞技场三队安排】", result.objective]
+    if result.analyses:
+        lines.append("规则数据：" + source_text(result.analyses[0]))
     for index, item in enumerate(result.teams, 1):
         lines.extend(("", f"第 {index} 场",
                       "敌方：" + " / ".join(char.name for char in result.analyses[index - 1].enemy.characters),

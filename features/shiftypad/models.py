@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 SERVER_ALIASES = {
@@ -45,7 +46,7 @@ class ShiftypadUpstreamError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ShiftypadIdentity:
-    """一次只读导入使用的公开身份。"""
+    """一次只读导入使用的公开身份，保留旧构造参数与存储字段。"""
 
     openid: str
     uid: str = ""
@@ -54,14 +55,54 @@ class ShiftypadIdentity:
     source: str = "public_reference"
     source_url: str = ""
 
+    @property
+    def game_uid(self) -> str:
+        """来自已知游戏角色的短 UID。"""
+        return self.uid
+
+    @property
+    def community_id(self) -> str:
+        """社区档案接口使用的带应用前缀的完整标识。"""
+        return self.openid
+
+    @property
+    def intl_open_id(self) -> str:
+        """游戏资料接口使用的目标标识后段，保留字符串精度。"""
+        prefix, _, target = self.community_id.partition("-")
+        if len(prefix) == 5 and prefix.isascii() and prefix.isdecimal() and target.isascii() and target.isdecimal():
+            return target
+        return ""
+
+    @property
+    def community_uid(self) -> str:
+        """已核对的 NIKKE 社区链接形态中的个人页显示 ID。"""
+        target = self.intl_open_id
+        if self.community_id.startswith("29080-") and len(target) in (19, 20):
+            return target
+        return ""
+
     def public_dict(self) -> dict[str, Any]:
         return {
-            "uid": self.uid,
+            "uid": self.game_uid,
             "server": SERVER_LABELS.get(self.server, self.server),
             "area_id": self.area_id,
             "source": self.source,
             "source_url": self.source_url,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class ShiftypadCommunityProfile:
+    """官方匿名社区档案及可用于归属实验的已发布签名。"""
+
+    username: str
+    signature: str | None = field(default=None, repr=False)
+
+    def matches_signature(self, challenge: str) -> bool:
+        """仅比较已发布签名的完整内容。"""
+        if not challenge or self.signature is None:
+            return False
+        return secrets.compare_digest(self.signature.encode("utf-8"), challenge.encode("utf-8"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +185,7 @@ class ShiftypadProfile:
             ShiftypadCharacter(
                 name_code=str(item.get("name_code") or ""),
                 level=item.get("level") if isinstance(item.get("level"), int) else None,
-                grade=item.get("grade") if isinstance(item.get("grade"), int) else None,
+                grade=item.get("grade") if type(item.get("grade")) is int else None,
                 combat=item.get("combat") if isinstance(item.get("combat"), int) else None,
             )
             for item in characters_raw or ()
@@ -192,6 +233,7 @@ class ReadonlyBinding:
     last_error: str = ""
     stale: bool = False
     sync_count: int = 1
+    revision: str = ""
 
     def public_dict(self) -> dict[str, Any]:
         data = self.profile.to_dict()
@@ -208,9 +250,10 @@ class ReadonlyBinding:
 
     def to_dict(self) -> dict[str, Any]:
         data = self.public_dict()
+        data["revision"] = self.revision
         data["identity"] = {
-            "openid": self.profile.identity.openid,
-            "uid": self.profile.identity.uid,
+            "openid": self.profile.identity.community_id,
+            "uid": self.profile.identity.game_uid,
             "server": self.profile.identity.server,
             "area_id": self.profile.identity.area_id,
             "source": self.profile.identity.source,
@@ -232,6 +275,7 @@ class ReadonlyBinding:
             last_error=str(data.get("last_error") or ""),
             stale=bool(data.get("stale")),
             sync_count=int(data.get("sync_count") or 1),
+            revision=str(data.get("revision") or ""),
         )
 
 
@@ -241,6 +285,7 @@ __all__ = [
     "ReadonlyBinding",
     "Resolution",
     "ShiftypadCharacter",
+    "ShiftypadCommunityProfile",
     "ShiftypadIdentity",
     "ShiftypadInputError",
     "ShiftypadPrivateError",

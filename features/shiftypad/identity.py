@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""数字游戏 UID、区服与 ShiftyPad 公开身份（OpenID/编码 UID）的解析。
-
-已核对的公开行为：
-- 官方 ShiftyPad 前端把长账号标识放在 ``openid`` 查询参数，或用
-  ``uid=base64(encodeURIComponent(openid))`` 传递；数字游戏 UID 是页面展示字段，
-  未发现可用未登录接口把它转换为 OpenID。
-- 因此本模块**默认不把数字 UID 当作可查询所有账号的钥匙**。只有运营者提供明确
-  来源的可信映射（``data/nikke/shiftypad-uid-map.json``）时，UID+区服才解析为
-  公开只读身份；否则要求用户提供官方 ShiftyPad 公开链接/OpenID，并明确说明
-  数字 UID 不能独立使用。
-"""
+"""解析官方社区或 ShiftyPad 链接，以及运营者提供的精确游戏 UID 映射。"""
 
 from __future__ import annotations
 
@@ -31,6 +21,8 @@ from .models import (
 
 OPENID_RE = re.compile(r"^[0-9]{5}-[0-9]{9,30}$")
 UID_RE = re.compile(r"^[0-9]{5,12}$")
+COMMUNITY_UID_RE = re.compile(r"^[0-9]{19,20}$")
+COMMUNITY_APP_ID = "29080"
 AREA_RE = re.compile(r"^[0-9]{1,4}$")
 OFFICIAL_HOSTS = frozenset({"www.blablalink.com", "blablalink.com"})
 OFFICIAL_FALLBACK = "https://www.blablalink.com/shiftyspad/home"
@@ -67,49 +59,65 @@ def official_share_url(openid: str) -> str:
     return f"{OFFICIAL_FALLBACK}?uid={quote(encode_shiftypad_uid(openid), safe='')}"
 
 
-def _decode_uid_param(value: str) -> str:
-    raw = str(value or "").strip()
-    if OPENID_RE.fullmatch(raw):
+def _decode_reference_param(value: str, *, allow_raw: bool) -> str:
+    raw = value.strip()
+    if allow_raw and OPENID_RE.fullmatch(raw):
         return raw
     padded = raw + "=" * (-len(raw) % 4)
     try:
         decoded = base64.b64decode(padded, validate=True).decode("utf-8")
     except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
-        raise ShiftypadInputError("官方链接中的 uid 参数不是有效编码 ID") from exc
+        raise ShiftypadInputError("官方链接中的身份参数不是有效编码 ID") from exc
     decoded = unquote(decoded).strip()
     if not OPENID_RE.fullmatch(decoded):
-        raise ShiftypadInputError("官方链接中的 uid 不是受支持的 ShiftyPad OpenID")
+        raise ShiftypadInputError("官方链接中的参数不是受支持的完整社区标识")
     return decoded
 
 
 def parse_public_reference(value: Any) -> ShiftypadIdentity:
-    """解析用户直接提供的官方 ShiftyPad 公开链接或 OpenID。"""
-    text = str(value or "").strip()
+    """解析 BlaBlaLink 官方公开链接或完整社区标识。"""
+    if not isinstance(value, str):
+        raise ShiftypadInputError("请输入社区 UID 文本或 BlaBlaLink 官方公开链接")
+    text = value.strip()
     if not text:
-        raise ShiftypadInputError("请提供官方 ShiftyPad 公开链接或 OpenID")
+        raise ShiftypadInputError("请提供社区 UID 或 BlaBlaLink 官方公开链接")
+    if COMMUNITY_UID_RE.fullmatch(text):
+        community_id = f"{COMMUNITY_APP_ID}-{text}"
+        return ShiftypadIdentity(
+            openid=community_id, source="community_uid", source_url=official_share_url(community_id)
+        )
     if len(text) > 512:
         raise ShiftypadInputError("公开链接过长")
     if OPENID_RE.fullmatch(text):
         return ShiftypadIdentity(
             openid=text, source="public_reference", source_url=official_share_url(text)
         )
-    parsed = urlparse(text)
-    if parsed.scheme != "https" or parsed.hostname not in OFFICIAL_HOSTS:
-        raise ShiftypadInputError("只接受 blablalink.com 的 HTTPS ShiftyPad 公开链接")
-    if parsed.username or parsed.password:
+    try:
+        parsed = urlparse(text)
+        port = parsed.port
+    except ValueError as exc:
+        raise ShiftypadInputError("官方公开链接格式不合法") from exc
+    if parsed.scheme != "https" or parsed.hostname not in OFFICIAL_HOSTS or port not in (None, 443):
+        raise ShiftypadInputError("只接受 blablalink.com 的 HTTPS 公开链接")
+    if parsed.username is not None or parsed.password is not None:
         raise ShiftypadInputError("公开链接不能包含账号信息")
-    if not parsed.path.startswith("/shiftyspad"):
-        raise ShiftypadInputError("链接不是 ShiftyPad 页面")
+    is_community_page = parsed.path.rstrip("/") == "/user"
+    is_shiftypad_page = parsed.path == "/shiftyspad" or parsed.path.startswith("/shiftyspad/")
+    if not is_community_page and not is_shiftypad_page:
+        raise ShiftypadInputError("链接不是 BlaBlaLink 社区或 ShiftyPad 页面")
+
     query = parse_qs(parsed.query, keep_blank_values=False)
-    openid = ""
-    if query.get("openid"):
-        candidate = str(query["openid"][-1]).strip()
-        if OPENID_RE.fullmatch(candidate):
-            openid = candidate
-    if not openid and query.get("uid"):
-        openid = _decode_uid_param(str(query["uid"][-1]))
-    if not openid:
+    keys = ("openid",) if is_community_page else ("openid", "uid")
+    community_ids = {
+        _decode_reference_param(param, allow_raw=is_shiftypad_page)
+        for key in keys
+        for param in query.get(key, ())
+    }
+    if not community_ids:
         raise ShiftypadInputError("公开链接缺少受支持的 openid/uid 参数")
+    if len(community_ids) != 1:
+        raise ShiftypadInputError("公开链接包含相互冲突的身份参数")
+    community_id = community_ids.pop()
     area = ""
     for key in ("area_id", "area", "server"):
         if query.get(key):
@@ -121,11 +129,11 @@ def parse_public_reference(value: Any) -> ShiftypadIdentity:
     area_id = area if area.isdigit() else ""
     server = area if area and not area.isdigit() else ""
     return ShiftypadIdentity(
-        openid=openid,
+        openid=community_id,
         area_id=area_id,
         server=server,
         source="public_reference",
-        source_url=official_share_url(openid),
+        source_url=official_share_url(community_id),
     )
 
 
@@ -235,7 +243,7 @@ class UidMappingResolver:
         if entry is None:
             reason = (
                 "数字 UID 不能直接查询所有 ShiftyPad 账号。当前未找到该 UID+区服的可信映射；"
-                "请粘贴本人 ShiftyPad 公开链接或 OpenID，或用运营者导入的可信映射。"
+                "请在公开档案栏填写社区 UID 或官方链接，或使用运营者导入的可信映射。"
             )
             if self.error:
                 reason += "（" + self.error + "）"

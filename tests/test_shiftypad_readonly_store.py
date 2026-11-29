@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -27,6 +28,12 @@ class MemoryStore:
 
     def set_setting(self, key, value):
         self.values[key] = value
+
+    def compare_and_set_setting(self, key, expected, value):
+        if self.values.get(key) != expected:
+            return False
+        self.values[key] = value
+        return True
 
 
 def identity() -> ShiftypadIdentity:
@@ -65,7 +72,7 @@ class FakeFetcher:
 
 def store() -> ShiftypadReadOnlyStore:
     return ShiftypadReadOnlyStore(
-        MemoryStore(), clock=lambda: datetime(2026, 11, 23, tzinfo=timezone.utc)
+        MemoryStore(), clock=lambda: datetime(2026, 11, 23, tzinfo=timezone.utc), game_enabled=True
     )
 
 
@@ -89,7 +96,7 @@ def reading(readonly: ShiftypadReadOnlyStore, actor: str):
 
 
 @pytest.mark.asyncio
-async def test_private_or_upstream_failure_preserves_previous_snapshot_and_marks_stale() -> None:
+async def test_private_removes_game_data_while_upstream_failure_keeps_stale_snapshot() -> None:
     readonly = store()
     readonly.bind("user-a", make_profile())
 
@@ -100,8 +107,14 @@ async def test_private_or_upstream_failure_preserves_previous_snapshot_and_marks
     assert private.error_code == "PRIVATE"
     assert readonly.status("user-a")["status"] == "stale"
     assert readonly.status("user-a")["can_sync"] is True
-    assert reading(readonly, "user-a").profile.nickname == "公开昵称"
+    revoked = reading(readonly, "user-a").profile
+    assert revoked.nickname == "" and revoked.level is None
+    assert revoked.nikke_count is None and revoked.characters == ()
+    assert revoked.identity.community_id == OPENID and revoked.identity.game_uid == ""
+    assert readonly.fresh_binding("user-a") is None
+    assert "characters" not in readonly.status("user-a")["binding"]
 
+    readonly.bind("user-a", make_profile())
     upstream = await readonly.sync(
         "user-a", FakeFetcher(lambda _n: ShiftypadUpstreamError("上游 503"))
     )
@@ -109,6 +122,30 @@ async def test_private_or_upstream_failure_preserves_previous_snapshot_and_marks
     assert upstream.error_code == "UPSTREAM"
     assert readonly.status("user-a")["can_sync"] is True
     assert reading(readonly, "user-a").profile.nickname == "公开昵称"
+
+
+@pytest.mark.asyncio
+async def test_late_sync_cannot_restore_game_data_after_private_response() -> None:
+    readonly = store()
+    readonly.bind("user-a", make_profile())
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSuccess:
+        async def fetch(self, _identity):
+            started.set()
+            await release.wait()
+            return make_profile("晚到的公开快照")
+
+    earlier = asyncio.create_task(readonly.sync("user-a", SlowSuccess()))
+    await started.wait()
+    revoked = await readonly.sync("user-a", FakeFetcher(lambda _n: ShiftypadPrivateError("已关闭")))
+    assert revoked.error_code == "PRIVATE"
+
+    release.set()
+    assert (await earlier).error_code == "SUPERSEDED"
+    assert readonly.fresh_binding("user-a") is None
+    assert "level" not in readonly.status("user-a")["binding"]
 
 
 @pytest.mark.asyncio
@@ -133,7 +170,7 @@ async def test_sync_without_binding_and_roster_snapshot() -> None:
 
     readonly.bind("user-a", make_profile())
     assert readonly.roster_snapshot("user-a") == ()
-    assert readonly.status("user-a")["status"] == "ready"
+    assert readonly.status("user-a")["status"] == "fresh"
     assert readonly.status("user-a")["can_sync"] is True
 
 
@@ -143,7 +180,7 @@ def test_rebind_different_openid_resets_bound_at_and_sync_count() -> None:
         datetime(2026, 11, 24, 0, 0, tzinfo=timezone.utc),
         datetime(2026, 11, 25, 0, 0, tzinfo=timezone.utc),
     ])
-    readonly = ShiftypadReadOnlyStore(MemoryStore(), clock=lambda: next(ticks))
+    readonly = ShiftypadReadOnlyStore(MemoryStore(), clock=lambda: next(ticks), game_enabled=True)
     first = readonly.bind("user-a", make_profile("A1"))
     same = readonly.bind("user-a", make_profile("A2"))
     assert same.bound_at == first.bound_at
@@ -161,3 +198,24 @@ def test_rebind_different_openid_resets_bound_at_and_sync_count() -> None:
     rebound = readonly.bind("user-a", other)
     assert rebound.bound_at != first.bound_at
     assert rebound.sync_count == 1
+
+
+def test_expired_or_disabled_game_snapshot_is_unavailable_to_state_and_roster():
+    now = [datetime(2026, 11, 23, tzinfo=timezone.utc)]
+    records = MemoryStore()
+    readonly = ShiftypadReadOnlyStore(records, clock=lambda: now[0], game_enabled=True)
+    readonly.bind("actor", make_profile())
+    assert readonly.status("actor")["status"] == "fresh"
+    assert readonly.fresh_binding("actor")
+    now[0] += timedelta(days=1, seconds=1)
+    state = readonly.status("actor")
+    assert state["status"] == "expired"
+    assert "level" not in state["binding"]
+    assert readonly.fresh_binding("actor") is None
+
+    disabled = ShiftypadReadOnlyStore(records, clock=lambda: now[0], game_enabled=False)
+    assert disabled.status("actor") == {"status": "disabled", "can_sync": False}
+    assert disabled.fresh_binding("actor") is None
+    assert disabled.roster_snapshot("actor") == ()
+    with pytest.raises(ValueError, match="游戏资料功能尚未启用"):
+        disabled.bind("actor", make_profile())

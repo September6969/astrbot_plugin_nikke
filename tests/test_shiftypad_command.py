@@ -82,6 +82,7 @@ async def test_readonly_status_distinguishes_unbound_and_stale() -> None:
 
     plugin, _ = plugin_with_shiftypad(True)
     text = await route(plugin, Event(), "我的妮姬", "只读")
-    assert "公开昵称" in text
-    assert "已过期" in text
+    assert "公开昵称" not in text
+    assert "123456789" not in text
+    assert "暂不可用" in text
     assert "公开开关已关闭" in text

@@ -30,7 +30,7 @@ class GuidePaginationTests(IsolatedAsyncioTestCase):
             event = SimpleNamespace(plain_result=lambda x: x, image_result=lambda x: self.fail("不得发送裸目录素材"))
             # G8-main-legacy-e（PR-6C）：遗留未注册平铺方法已删除，改经 /妮姬 统一路由。
             result = [x async for x in plugin.nikke(event, "攻略", "练度")]
-            self.assertIn("占位", result[0])
+            self.assertIn("暂时还没有收录【练度】的攻略图", result[0])
 
     async def test_command_second_page_and_invalid_page(self):
         with tempfile.TemporaryDirectory() as directory:

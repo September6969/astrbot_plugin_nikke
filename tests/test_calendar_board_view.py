@@ -95,8 +95,8 @@ def test_fixed_boundaries_and_countdown_use_beijing_time() -> None:
     assert "当日截止（仅日期）" in by_id["dateonly"].countdown
 
     text = render_board(board)
-    assert "北京时间 UTC+8" in text
-    assert "2026-09-21 12:00" in text
+    assert "当前时间：2026-09-21 12:00（北京时间）" in text
+    assert board.now.utcoffset() == timedelta(hours=8)
     assert "【卡池】" in text and "【活动】" in text
 
 
@@ -124,6 +124,7 @@ def test_up_rate_missing_is_explicit_and_only_pools_report_it() -> None:
     skin_board = build_board((skin,), now)
     assert skin_board.up_rate_missing is False
     assert skin_board.items[0].up_rate is None
+    assert "概率" not in render_board(skin_board)
 
 
 def test_type_filter_limits_output_and_rejects_unknown_group() -> None:

@@ -35,7 +35,8 @@ def create_shiftypad_resources(
     mapping_path = Path(raw) if raw else data_dir / "shiftypad-uid-map.json"
     resolver = UidMappingResolver.from_file(mapping_path)
     fetcher = OfficialPublicProfileFetcher()
-    readonly = ShiftypadReadOnlyStore(store, clock=clock)
+    # 获准的游戏查询提供方接入前，历史只读快照也不进入业务。
+    readonly = ShiftypadReadOnlyStore(store, clock=clock, game_enabled=False)
     web = ShiftypadWebService(
         store=store,
         readonly=readonly,

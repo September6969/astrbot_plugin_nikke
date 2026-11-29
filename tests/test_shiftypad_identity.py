@@ -50,7 +50,10 @@ def test_trusted_mapping_requires_exact_uid_and_server_and_can_cover_multiple_se
     na = resolver.resolve("123456789", "北美服")
     jp = resolver.resolve("222222222", "jp")
     assert na.status == "resolved"
-    assert na.identity.openid == OPENID
+    assert na.identity.community_id == OPENID
+    assert na.identity.game_uid == "123456789"
+    assert na.identity.intl_open_id == "1234567890"
+    assert na.identity.community_uid == ""
     assert na.identity.area_id == "83"
     assert na.uid_standalone is True
     assert na.identity.source == "trusted_mapping"
@@ -86,6 +89,52 @@ def test_official_public_link_openid_and_encoded_uid_are_supported() -> None:
     assert parse_public_reference(share_url).openid == OPENID
 
 
+def test_both_observed_official_share_forms_resolve_to_one_community_identity() -> None:
+    community_uid = "1849000000000000001"
+    community_id = f"29080-{community_uid}"
+    encoded = quote(base64.b64encode(community_id.encode("utf-8")).decode("ascii"), safe="")
+    from_community = parse_public_reference(f"https://www.blablalink.com/user?openid={encoded}")
+    from_shiftypad = parse_public_reference(f"https://www.blablalink.com/shiftyspad?uid={encoded}")
+
+    assert from_community == from_shiftypad
+    assert from_community.community_id == community_id
+    assert from_community.community_uid == community_uid
+    assert from_community.intl_open_id == community_uid
+    assert from_community.game_uid == ""
+    assert from_community.area_id == ""
+
+    direct = parse_public_reference(community_uid)
+    assert direct.community_id == from_community.community_id
+    assert direct.source == "community_uid"
+    assert direct.game_uid == ""
+    with pytest.raises(ShiftypadInputError, match="文本"):
+        parse_public_reference(int(community_uid))
+    with pytest.raises(ShiftypadInputError, match="缺少"):
+        parse_public_reference(f"https://www.blablalink.com/user?uid={encoded}")
+
+
+def test_share_link_preserves_twenty_digit_suffix_as_a_string() -> None:
+    target = "18490000000000000001"
+    community_id = f"29080-{target}"
+    encoded = quote(base64.b64encode(community_id.encode("utf-8")).decode("ascii"), safe="")
+
+    identity = parse_public_reference(f"https://www.blablalink.com/shiftyspad?uid={encoded}")
+
+    assert identity.community_id == community_id
+    assert identity.intl_open_id == target
+    assert identity.community_uid == target
+    assert parse_public_reference(target).community_id == community_id
+    assert identity.game_uid == ""
+    assert parse_public_reference(f"https://www.blablalink.com/user?openid={encoded}") == identity
+
+
+def test_public_link_rejects_disagreeing_identity_parameters() -> None:
+    other = "12345-1234567891"
+    for query in (f"openid={OPENID}&uid={other}", f"openid={OPENID}&openid={other}"):
+        with pytest.raises(ShiftypadInputError, match="冲突"):
+            parse_public_reference(f"https://www.blablalink.com/shiftyspad?{query}")
+
+
 def test_public_link_rejects_untrusted_hosts_urls_and_numeric_uid() -> None:
     with pytest.raises(ShiftypadInputError, match="blablalink"):
         parse_public_reference(f"https://example.com/shiftyspad?openid={OPENID}")
@@ -93,8 +142,10 @@ def test_public_link_rejects_untrusted_hosts_urls_and_numeric_uid() -> None:
         parse_public_reference(f"http://www.blablalink.com/shiftyspad?openid={OPENID}")
     with pytest.raises(ShiftypadInputError, match="不是有效编码 ID"):
         parse_public_reference("https://www.blablalink.com/shiftyspad/home?uid=123456789")
-    with pytest.raises(ShiftypadInputError, match="不是 ShiftyPad"):
-        parse_public_reference(f"https://www.blablalink.com/user?openid={OPENID}")
+    with pytest.raises(ShiftypadInputError, match="不是 BlaBlaLink"):
+        parse_public_reference(f"https://www.blablalink.com/user/settings?openid={OPENID}")
+    with pytest.raises(ShiftypadInputError, match="不是 BlaBlaLink"):
+        parse_public_reference(f"https://www.blablalink.com/shiftyspad-imposter?openid={OPENID}")
 
 
 def test_public_reference_takes_precedence_and_mapping_file_errors_are_explicit() -> None:

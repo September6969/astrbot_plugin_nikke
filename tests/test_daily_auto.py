@@ -98,8 +98,8 @@ class DailyAutoCommandTests(unittest.IsolatedAsyncioTestCase):
         # G8-main-legacy-c（PR-6C）：遗留未注册平铺方法已删除，改经 /妮姬 统一路由。
         results = [item async for item in plugin.nikke(self.Event(), "日常", "自动", "开")]
         self.assertEqual(plugin.services.store.enabled, ("10001", True))
-        self.assertIn("自动签到已开启", results[0])
-        self.assertIn("暂不会提交", results[0])
+        self.assertIn("自动执行已开启", results[0])
+        self.assertIn("设置已记住但暂不会自动提交", results[0])
 
     async def test_router_passes_auto_value_to_daily_handler(self):
         plugin = make_plugin_shell()

@@ -324,28 +324,24 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
             )
         directory = self._character_directory()
         owned_items: list[OwnedCharacter] = []
-        missing_grade = 0
         for character in characters:
             code = str(character.name_code or "").strip()
             if not code:
                 continue
             row = directory.get(code, {})
-            if character.grade is None:
-                missing_grade += 1
+            if type(character.grade) is not int or character.grade < 0:
+                raise ValueError("同步档案缺少有效的突破星级。请重新同步，或手动输入角色和星级。")
             owned_items.append(
                 OwnedCharacter(
                     name_code=code,
                     name=str(row.get("name_zh_cn") or row.get("name_zh_tw") or ""),
                     burst=str(row.get("burst") or ""),
-                    limit_break=int(character.grade or 0),
+                    limit_break=character.grade,
                 )
             )
         if not owned_items:
             raise ValueError("同步的档案里暂无可用角色，无法生成愿望单。")
-        note = f"（按近期同步的角色档案生成，共 {len(owned_items)} 名）"
-        if missing_grade:
-            note += f" 其中 {missing_grade} 名未返回突破星级，暂按 0 星计算。"
-        return tuple(owned_items), note
+        return tuple(owned_items), f"（按近期同步的角色档案生成，共 {len(owned_items)} 名）"
 
     async def _overload(self, context: CommandContext, action: str, value: str) -> CommandResult | str:
         return await self._overload_advice(context, action, value, simulate_attempts=None)
