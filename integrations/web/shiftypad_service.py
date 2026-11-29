@@ -564,7 +564,7 @@ class ShiftypadWebService:
                     "status": state["status"],
                     "binding": state.get("binding"),
                 },
-                status=409 if outcome.error_code in {"PRIVATE", "COMMUNITY_ONLY"} else 502,
+                status=409 if outcome.error_code in {"PRIVATE", "COMMUNITY_ONLY", "SUPERSEDED"} else 502,
             )
         return web.json_response(
             {

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -27,6 +28,12 @@ class MemoryStore:
 
     def set_setting(self, key, value):
         self.values[key] = value
+
+    def compare_and_set_setting(self, key, expected, value):
+        if self.values.get(key) != expected:
+            return False
+        self.values[key] = value
+        return True
 
 
 def identity() -> ShiftypadIdentity:
@@ -115,6 +122,30 @@ async def test_private_removes_game_data_while_upstream_failure_keeps_stale_snap
     assert upstream.error_code == "UPSTREAM"
     assert readonly.status("user-a")["can_sync"] is True
     assert reading(readonly, "user-a").profile.nickname == "公开昵称"
+
+
+@pytest.mark.asyncio
+async def test_late_sync_cannot_restore_game_data_after_private_response() -> None:
+    readonly = store()
+    readonly.bind("user-a", make_profile())
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSuccess:
+        async def fetch(self, _identity):
+            started.set()
+            await release.wait()
+            return make_profile("晚到的公开快照")
+
+    earlier = asyncio.create_task(readonly.sync("user-a", SlowSuccess()))
+    await started.wait()
+    revoked = await readonly.sync("user-a", FakeFetcher(lambda _n: ShiftypadPrivateError("已关闭")))
+    assert revoked.error_code == "PRIVATE"
+
+    release.set()
+    assert (await earlier).error_code == "SUPERSEDED"
+    assert readonly.fresh_binding("user-a") is None
+    assert readonly.status("user-a")["binding"]["level"] is None
 
 
 @pytest.mark.asyncio

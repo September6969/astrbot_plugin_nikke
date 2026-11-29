@@ -27,6 +27,8 @@ class SettingsStorePort(Protocol):
 
     def set_setting(self, key: str, value: Any) -> None: ...
 
+    def compare_and_set_setting(self, key: str, expected: Any, value: Any) -> bool: ...
+
 
 @dataclass(frozen=True, slots=True)
 class SyncOutcome:
@@ -79,7 +81,9 @@ class ShiftypadReadOnlyStore:
         return binding
 
     def get(self, actor_id: str) -> ReadonlyBinding | None:
-        raw = self._store.get_setting(self._key(actor_id), None)
+        return self._parse_binding(actor_id, self._store.get_setting(self._key(actor_id)))
+
+    def _parse_binding(self, actor_id: str, raw: object) -> ReadonlyBinding | None:
         if not isinstance(raw, Mapping):
             return None
         try:
@@ -123,20 +127,24 @@ class ShiftypadReadOnlyStore:
         }
 
     async def sync(self, actor_id: str, fetcher: ProfileFetcherPort) -> SyncOutcome:
-        binding = self.get(actor_id)
+        key = self._key(actor_id)
+        expected = self._store.get_setting(key)
+        binding = self._parse_binding(actor_id, expected)
         if binding is None:
             return SyncOutcome(False, "unbound", False, error_code="UNBOUND",
                                message="尚未建立只读绑定")
         try:
             profile = await fetcher.fetch(binding.profile.identity)
         except ShiftypadPrivateError as exc:
-            return self._mark_failure(binding, "PRIVATE", str(exc))
+            return self._mark_failure(key, expected, binding, "PRIVATE", str(exc))
         except ShiftypadUpstreamError as exc:
-            return self._mark_failure(binding, "UPSTREAM", str(exc))
+            return self._mark_failure(key, expected, binding, "UPSTREAM", str(exc))
         except Exception as exc:
-            return self._mark_failure(binding, "UPSTREAM", f"同步失败（{type(exc).__name__}）")
+            return self._mark_failure(key, expected, binding, "UPSTREAM", f"同步失败（{type(exc).__name__}）")
         if not isinstance(profile, ShiftypadProfile):
-            return self._mark_failure(binding, "COMMUNITY_ONLY", "当前只读到了社区档案，无法同步游戏资料")
+            return self._mark_failure(
+                key, expected, binding, "COMMUNITY_ONLY", "当前只读到了社区档案，无法同步游戏资料",
+            )
         now = self._now().isoformat()
         changed = profile.content_hash != binding.profile.content_hash
         updated = ReadonlyBinding(
@@ -148,7 +156,8 @@ class ShiftypadReadOnlyStore:
             stale=False,
             sync_count=binding.sync_count + 1,
         )
-        self._store.set_setting(self._key(actor_id), updated.to_dict())
+        if not self._store.compare_and_set_setting(key, expected, updated.to_dict()):
+            return self._superseded()
         return SyncOutcome(
             True,
             "ready",
@@ -162,7 +171,21 @@ class ShiftypadReadOnlyStore:
         identity = replace(profile.identity, uid="", server="", area_id="")
         return ShiftypadProfile(identity=identity, nickname="", visibility="private")
 
-    def _mark_failure(self, binding: ReadonlyBinding, code: str, message: str) -> SyncOutcome:
+    @staticmethod
+    def _superseded() -> SyncOutcome:
+        return SyncOutcome(False, "superseded", False, error_code="SUPERSEDED",
+                           message="档案已更新，请重新查看同步状态。")
+
+    def _mark_failure(
+        self, key: str, expected: object, binding: ReadonlyBinding, code: str, message: str,
+    ) -> SyncOutcome:
+        if code == "PRIVATE":
+            # 同一目标的明确撤销也适用于等待期间刚刷新的快照。
+            expected = self._store.get_setting(key)
+            latest = self._parse_binding(binding.actor_id, expected)
+            if latest is None or latest.profile.identity.community_id != binding.profile.identity.community_id:
+                return self._superseded()
+            binding = latest
         updated = ReadonlyBinding(
             actor_id=binding.actor_id,
             profile=self._without_game_data(binding.profile) if code == "PRIVATE" else binding.profile,
@@ -172,7 +195,8 @@ class ShiftypadReadOnlyStore:
             stale=True,
             sync_count=binding.sync_count,
         )
-        self._store.set_setting(self._key(binding.actor_id), updated.to_dict())
+        if not self._store.compare_and_set_setting(key, expected, updated.to_dict()):
+            return self._superseded()
         return SyncOutcome(False, "stale", False, binding=updated, error_code=code, message=message)
 
     def unbind(self, actor_id: str) -> None:

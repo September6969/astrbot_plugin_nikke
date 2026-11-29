@@ -18,7 +18,8 @@ from astrbot_plugin_nikke.features.shiftypad.storage import ShiftypadReadOnlySto
 from astrbot_plugin_nikke.main import NikkePlugin
 from plugin_fixtures import make_plugin_shell
 from test_command_routing_contract import Event
-from test_toolbox_commands import MemoryStore, toolbox_services
+from test_shiftypad_readonly_store import MemoryStore
+from test_toolbox_commands import toolbox_services
 
 OPENID = "12345-1234567890"
 
