@@ -165,3 +165,89 @@ async def test_confirmed_retry_survives_additional_subscription(tmp_path):
     assert (await scenario.dispatch())["succeeded"] == 1
     assert [text.splitlines()[0] for *_, text in scenario.calls] == ["【新闻】等待重试的公告"] * 2
     assert (await scenario.dispatch())["succeeded"] == 0
+
+
+def retention_scenario(tmp_path, kind):
+    """固定同一实体持续留在来源，主动推进版本和时间。"""
+    scenario = Scenario(tmp_path)
+    published = (scenario.origin - timedelta(hours=1)).isoformat()
+    source = StaticFeed()
+    scenario.service.catalog = FeedCatalog({kind: source})
+
+    def revision(version):
+        source.rows = (
+            FeedItem(kind, "fixed", version, f"公告版本 {version}", "", published),
+        )
+
+    return scenario, revision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "label"), [("news", "新闻"), ("video", "视频"), ("schedule", "日程")],
+)
+async def test_pruning_confirmed_delivery_keeps_its_version_for_each_kind(tmp_path, kind, label):
+    scenario, revision = retention_scenario(tmp_path, kind)
+    revision(1)
+    await scenario.command("订阅", label)
+    revision(2)
+    assert (await scenario.dispatch())["succeeded"] == 1
+    await scenario.command("订阅", label)
+
+    scenario.now += timedelta(days=91)
+    assert (await scenario.dispatch())["succeeded"] == 0
+    assert scenario.preference()["baseline"] == {f"{kind}:fixed": 2}
+    state = scenario.store.get_setting(FeedSubscriptions.SETTING)
+    assert not state["delivered"], "保留版本水位，而不是无限期保留整条旧回执"
+
+    revision(3)
+    assert (await scenario.dispatch())["succeeded"] == 1
+    assert (await scenario.dispatch())["succeeded"] == 0
+    assert [text.splitlines()[0] for *_, text in scenario.calls] == [
+        f"【{label}】公告版本 2", f"【{label}】公告版本 3",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_pruning_does_not_change_newer_failure_or_unknown_outcome(tmp_path, uncertain):
+    scenario, revision = retention_scenario(tmp_path, "news")
+    revision(1)
+    await scenario.command("订阅", "新闻")
+    revision(2)
+    assert (await scenario.dispatch())["succeeded"] == 1
+
+    scenario.now += timedelta(days=90)
+    revision(3)
+    scenario.accept = None if uncertain else False
+    outcome = await scenario.dispatch()
+    assert outcome["unknown" if uncertain else "failed"] == 1
+
+    scenario.now += timedelta(minutes=1)
+    scenario.accept = True
+    scenario.calls.clear()
+    assert (await scenario.dispatch())["succeeded"] == 0
+    assert scenario.preference()["baseline"] == {"news:fixed": 2}
+    assert not scenario.calls, "未决回执禁止重放；明确失败不得早于重试时刻调用发送器"
+
+    scenario.now += timedelta(minutes=5)
+    assert (await scenario.dispatch())["succeeded"] == (0 if uncertain else 1)
+    assert len(scenario.calls) == (0 if uncertain else 1)
+    assert len(scenario.store.get_setting(FeedSubscriptions.SETTING)["dispatch_intents"]) == int(uncertain)
+
+
+@pytest.mark.asyncio
+async def test_pruning_older_receipt_never_lowers_resubscribed_baseline(tmp_path):
+    scenario, revision = retention_scenario(tmp_path, "news")
+    revision(1)
+    await scenario.command("订阅", "新闻")
+    revision(2)
+    assert (await scenario.dispatch())["succeeded"] == 1
+    await scenario.command("取消订阅", "新闻")
+    revision(3)
+    await scenario.command("订阅", "新闻")
+
+    scenario.now += timedelta(days=91)
+    assert (await scenario.dispatch())["succeeded"] == 0
+    assert scenario.preference()["baseline"] == {"news:fixed": 3}
+    assert not scenario.store.get_setting(FeedSubscriptions.SETTING)["delivered"]

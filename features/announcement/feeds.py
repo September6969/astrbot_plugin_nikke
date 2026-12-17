@@ -73,6 +73,7 @@ class FeedSubscriptions(AnnouncementDelivery):
     """三类订阅的持久化状态与去重投递；只向订阅者本人发送。"""
 
     SETTING = "feed_subscriptions_v1"
+    _VERSIONED_RECEIPT_TYPES = AnnouncementDelivery._VERSIONED_RECEIPT_TYPES | {"feed"}
 
     def __init__(self, store, catalog: FeedCatalog, *, clock: Callable[[], datetime] | None = None) -> None:
         super().__init__(store)
