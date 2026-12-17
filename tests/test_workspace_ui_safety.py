@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from collections import defaultdict, deque
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from portal_browser_runtime import launch, unavailable
 
@@ -17,6 +17,8 @@ except ImportError:
 STATIC = Path(__file__).resolve().parents[1] / "templates" / "workspace_web"
 ORIGIN = "http://workbench.invalid"
 HOLD = object()
+TOKEN_A = 'a' * 43
+TOKEN_B = 'b' * 43
 
 
 class WorkspaceBrowserSafety(unittest.TestCase):
@@ -62,7 +64,7 @@ class WorkspaceBrowserSafety(unittest.TestCase):
             self.unexpected.append(path)
             return route.abort()
         api = path.removeprefix("/workspace/api/")
-        self.requests[api].append(route.request.post_data_json)
+        self.requests[api].append(parse_qs(url.query) if url.query else route.request.post_data_json)
         if api == "bootstrap" and not self.responses[api]:
             return route.fulfill(json={"ok": True, "csrf": "test", "actor_label": "样例", "share_target": {"available": True, "label": "测试"},
                                        "binding": {"bound": True, "nickname": "样例", "push_enabled": False}})
@@ -282,6 +284,270 @@ class WorkspaceBrowserSafety(unittest.TestCase):
                 expect(self.loc("#btn-share-profile")).to_be_enabled()
         self.assertEqual(len(self.requests["share/confirm"]), 2)
         self.assertNotEqual(*[body["idempotency_key"] for body in self.requests["share/confirm"]])
+
+    def new_bind_link(self, token=TOKEN_A, expires=600, url=None):
+        self.answer("bind/start", {"ok": True, "token": token, "expires_in": expires,
+                                  "bind_url": url or f"{ORIGIN}/bind/{token}", "download_url": ORIGIN + "/download"})
+        self.click("#btn-start-bind")
+
+    def bound_result(self, nickname, **extra):
+        return {"ok": True, "status": "success", "binding": {
+            "bound": True, "nickname": nickname, "cookie_valid": True, **extra}}
+
+    def test_bind_status_is_manual_and_only_completed_status_updates_summary(self):
+        self.answer("bootstrap", {"csrf": "test", "actor_label": "样例", "share_target": {"available": False},
+                                  "binding": {"bound": False}})
+        self.start()
+        check = self.loc("#btn-bind-status")
+        expect(check).to_be_hidden()
+        check.dispatch_event("click")
+        self.assertEqual(self.requests["bind/status"], [])
+        self.new_bind_link()
+        expect(check).to_be_visible()
+        expect(self.loc("#bind-link")).to_have_attribute("href", ORIGIN + "/bind/" + TOKEN_A)
+        self.tab("settings")
+        self.tab("binding")
+        self.assertEqual(self.requests["bind/status"], [])
+        self.responses["bind/status"].append(HOLD)
+        check.evaluate("(b) => { b.click(); b.dispatchEvent(new Event('click')); }")
+        held = self.await_hold("bind/status")
+        expect(check).to_be_disabled()
+        held.fulfill(json={"ok": True, "status": "pending", "binding": {"bound": True, "nickname": "不应应用"}})
+        expect(self.loc("#bind-poll-status")).to_contain_text("尚未完成")
+        expect(self.loc("#bind-summary")).to_contain_text("尚未绑定")
+        self.answer("bind/status", {"ok": True, "status": "failed", "error": "测试校验失败"})
+        check.click()
+        expect(self.loc("#bind-poll-status")).to_contain_text("测试校验失败")
+        expect(check).to_be_enabled()
+        self.answer("bind/status", self.bound_result("新档案", masked_uid="***8888", push_enabled=True))
+        check.click()
+        expect(self.loc("#bind-summary")).to_contain_text("新档案")
+        expect(self.loc("#bind-summary")).to_contain_text("***8888")
+        expect(self.loc("#bind-poll-status")).to_contain_text("绑定已完成")
+        expect(self.loc("#bind-link")).to_be_hidden()
+        expect(check).to_be_hidden()
+        self.assertEqual(self.requests["bind/status"], [{"token": [TOKEN_A]}] * 3)
+        self.assertEqual(len(self.requests["bootstrap"]), 1)
+        self.assertEqual(self.requests["profile/load"], [])
+        self.assertEqual(self.requests["roster/load"], [])
+
+    def test_refresh_retires_old_bind_token_and_ignores_late_success(self):
+        self.start()
+        self.new_bind_link()
+        check = self.loc("#btn-bind-status")
+        self.responses["bind/status"].append(HOLD)
+        check.click()
+        old = self.await_hold("bind/status")
+        self.responses["bind/start"].append(HOLD)
+        self.click("#btn-start-bind")
+        replacement = self.await_hold("bind/start")
+        expect(check).to_be_hidden()
+        expect(self.loc("#bind-link")).to_be_hidden()
+        old.fulfill(json=self.bound_result("过期绑定"))
+        replacement.fulfill(json={"ok": True, "token": TOKEN_B, "expires_in": 600,
+                                  "bind_url": f"{ORIGIN}/bind/{TOKEN_B}", "download_url": ORIGIN + "/download"})
+        expect(self.loc("#bind-link")).to_have_attribute("href", ORIGIN + "/bind/" + TOKEN_B)
+        expect(self.loc("#bind-summary")).not_to_contain_text("过期绑定")
+        self.answer("bind/status", {"ok": False, "code": "BIND_SESSION_MISSING", "message": "未找到该绑定会话"}, 404)
+        check.click()
+        expect(self.loc("#bind-poll-status")).to_contain_text("失效")
+        expect(check).to_be_hidden()
+        check.dispatch_event("click")
+        self.assertEqual(self.requests["bind/status"], [{"token": [TOKEN_A]}, {"token": [TOKEN_B]}])
+
+    def test_bind_expiry_does_not_query_or_accept_late_status(self):
+        self.page.clock.install()
+        self.start()
+        self.new_bind_link(expires=4)
+        check = self.loc("#btn-bind-status")
+        self.responses["bind/status"].append(HOLD)
+        check.click()
+        held = self.await_hold("bind/status")
+        self.page.clock.fast_forward(6000)
+        expect(self.loc("#bind-poll-status")).to_contain_text("已过期")
+        expect(check).to_be_hidden()
+        held.fulfill(json=self.bound_result("迟到"))
+        check.dispatch_event("click")
+        expect(self.loc("#bind-summary")).not_to_contain_text("迟到")
+        self.assertEqual(self.requests["bind/status"], [{"token": [TOKEN_A]}])
+
+    def test_binding_start_does_not_use_mismatched_links_and_can_retry(self):
+        self.start()
+        self.new_bind_link(url=f"{ORIGIN}/bind/{TOKEN_B}")
+        expect(self.loc("#bind-poll-status")).to_contain_text("有效的绑定链接")
+        expect(self.loc("#btn-bind-status")).to_be_hidden()
+        self.responses["bind/start"].append("timeout")
+        self.click("#btn-start-bind")
+        expect(self.loc("#bind-poll-status")).to_contain_text("请重试")
+        self.assertEqual(self.requests["bind/status"], [])
+        self.new_bind_link(TOKEN_B)
+        expect(self.loc("#btn-bind-status")).to_be_enabled()
+
+    def test_completed_rebind_clears_older_profile_and_blocks_its_late_response(self):
+        self.start()
+        self.profile("旧绑定私有档案")
+        self.new_bind_link()
+        self.answer("bind/status", self.bound_result("新账号"))
+        self.click("#btn-bind-status")
+        expect(self.loc("#bind-poll-status")).to_contain_text("绑定已完成")
+        expect(self.loc("#profile-output")).not_to_contain_text("旧绑定私有档案")
+        expect(self.loc("#btn-share-profile")).to_be_disabled()
+        self.responses["profile/load"].append(HOLD)
+        self.click("#btn-load-profile")
+        prior = self.await_hold("profile/load")
+        self.new_bind_link(TOKEN_B)
+        self.answer("bind/status", self.bound_result("第三次绑定"))
+        self.click("#btn-bind-status")
+        expect(self.loc("#bind-summary")).to_contain_text("第三次绑定")
+        prior.fulfill(json={"ok": True, "profile": {"commander_name": "迟到的旧账号档案"}})
+        self.page.evaluate("new Promise(resolve => requestAnimationFrame(resolve))")
+        expect(self.loc("#profile-output")).not_to_contain_text("迟到的旧账号档案")
+        expect(self.loc("#btn-share-profile")).to_be_disabled()
+        self.assertEqual(len(self.requests["profile/load"]), 2)
+        self.assertEqual(self.requests["share/preview"], [])
+
+    def test_status_result_preserves_newer_persisted_push_setting(self):
+        self.start()
+        self.new_bind_link()
+        self.responses["bind/status"].append(HOLD)
+        self.click("#btn-bind-status")
+        status = self.await_hold("bind/status")
+        self.tab("settings")
+        self.answer("settings", {"ok": True, "updated": True, "push_enabled": True})
+        self.click("#btn-toggle-push-on")
+        expect(self.loc("#push-current")).to_contain_text("开启")
+        status.fulfill(json=self.bound_result("新摘要", push_enabled=False, cookie_valid=False))
+        self.tab("binding")
+        expect(self.loc("#bind-summary")).to_contain_text("新摘要")
+        expect(self.loc("#bind-summary")).to_contain_text("每日汇总：开启")
+        expect(self.loc("#bind-poll-status")).to_contain_text("凭据不可用")
+
+    def test_structured_five_team_display_keeps_raw_output_and_missing_values(self):
+        self.start()
+        self.tab("solo-raid")
+        members = [{"name": name, "burst": burst} for name, burst in [
+            ("先行者", "Step1"), ("全阶角色", "AllStep"), ("测试输出", "Step3"),
+            ("<em>文本角色</em>", ""), ("很长的名称" * 20, "Step2"),
+        ]]
+        self.answer("solo-raid/build", {"ok": True, "version_ok": False, "saved": False,
+                    "text": "服务端原文，不参与页面估算", "plan": {"damage_total": None, "issues": ["第 2 队仍缺 3 人"],
+                        "teams": [{"index": 2, "members": members[:2], "chain_ok": False,
+                                   "issues": ["缺少 B3 定位"], "damage": 987654},
+                                  {"index": 1, "members": members, "chain_ok": True, "damage": None},
+                                  {"index": 5, "members": [], "chain_ok": False, "issues": ["队伍为空"]}]}})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-plan")).to_be_visible()
+        expect(self.loc("#sr-teams > details")).to_have_count(5)
+        expect(self.loc("#sr-team-1 summary")).to_contain_text("5/5 人")
+        expect(self.loc("#sr-team-2")).to_have_attribute("open", "")
+        expect(self.loc("#sr-team-2")).to_contain_text("缺少 B3 定位")
+        expect(self.loc("#sr-team-2 .sr-empty")).to_have_count(3)
+        expect(self.loc("#sr-team-2 .sr-damage")).to_contain_text("未核验")
+        expect(self.loc("#sr-team-2")).not_to_contain_text("987,654")
+        expect(self.loc("#sr-team-3")).to_contain_text("队伍资料未返回")
+        expect(self.loc("#sr-team-5 .sr-empty")).to_have_count(5)
+        expect(self.loc("#sr-issues")).to_contain_text("第 2 队仍缺 3 人")
+        expect(self.loc("#sr-plan-meta")).to_contain_text("未保存")
+        expect(self.loc("#sr-plan-meta")).to_contain_text("未知")
+        expect(self.loc("#sr-team-1 .sr-damage")).to_contain_text("未知")
+        expect(self.loc("#sr-team-1 em")).to_have_count(0)
+        expect(self.loc("#sr-team-1")).to_contain_text("<em>文本角色</em>")
+        expect(self.loc("#sr-team-1")).to_contain_text("全阶")
+        self.loc("#sr-team-1 summary").focus()
+        self.page.keyboard.press("Enter")
+        expect(self.loc("#sr-team-1")).to_have_attribute("open", "")
+        for width in (320, 390, 1366):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": 800})
+                self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), width + 1)
+                notes, teams = [self.loc(i).bounding_box() for i in ("#sr-notes", "#sr-teams")]
+                if width < 760:
+                    self.assertLessEqual(notes["y"] + notes["height"], teams["y"] + 1)
+                else:
+                    self.assertLessEqual(teams["x"] + teams["width"], notes["x"] + 1)
+        self.click("#sr-text > summary")
+        expect(self.loc("#sr-output")).to_be_visible()
+        expect(self.loc("#sr-output")).to_have_text("服务端原文，不参与页面估算")
+        self.assertEqual(self.requests["solo-raid/build"], [
+            {"source": "manual", "members": "", "boss_element": "", "save": False}])
+        self.assertEqual(self.requests["share/preview"], [])
+        self.assertEqual(self.requests["share/confirm"], [])
+
+    def test_five_team_rebuild_clears_old_details_and_falls_back_to_text(self):
+        self.start()
+        self.tab("solo-raid")
+        self.answer("solo-raid/build", {"ok": True, "version_ok": True, "saved": True, "text": "版本一",
+                    "plan": {"damage_total": 0, "damage_model_label": "测试模型",
+                             "teams": [{"index": 1, "members": [{"name": "版本一成员"}], "damage": 0}]}})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-team-1")).to_contain_text("版本一成员")
+        expect(self.loc("#sr-team-1 .sr-damage")).to_contain_text("0（模型参考）")
+        expect(self.loc("#sr-plan-meta")).to_contain_text("已保存")
+        self.responses["solo-raid/build"].append(HOLD)
+        self.click("#btn-sr-manual")
+        old = self.await_hold("solo-raid/build")
+        expect(self.loc("#sr-plan")).to_be_hidden()
+        expect(self.loc("#sr-teams")).to_be_empty()
+        expect(self.loc("#btn-sr-share")).to_be_disabled()
+        self.answer("solo-raid/build", {"ok": False, "message": "本次编组失败"}, 503)
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-output")).to_be_visible()
+        expect(self.loc("#sr-output")).to_have_text("本次编组失败")
+        old.fulfill(json={"ok": True, "text": "迟到的旧队", "plan": {"teams": [{"index": 1}]}})
+        self.page.evaluate("new Promise(resolve => requestAnimationFrame(resolve))")
+        expect(self.loc("#sr-plan")).to_be_hidden()
+        expect(self.loc("#sr-output")).to_have_text("本次编组失败")
+        self.answer("solo-raid/build", {"ok": True, "text": "仅文本旧版回包", "plan": {"teams": [{"index": 8}]}})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-plan")).to_be_hidden()
+        expect(self.loc("#sr-output")).to_be_visible()
+        expect(self.loc("#sr-output")).to_have_text("仅文本旧版回包")
+        expect(self.loc("#btn-sr-share")).to_be_enabled()
+
+    def test_narrow_layout_can_jump_to_specific_team_with_keyboard(self):
+        self.page.set_viewport_size({"width": 320, "height": 760})
+        self.start()
+        self.tab("solo-raid")
+        self.answer("solo-raid/build", {"ok": True, "text": "问题汇总",
+                    "plan": {"teams": [{"index": 1, "members": [], "issues": ["没角色"]},
+                                      {"index": 5, "members": [{"name": "保留原编号"}], "issues": ["缺四位"]}]}})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-team-1")).to_have_attribute("open", "")
+        self.loc("#sr-jumps").get_by_role("link", name="第 5 队").focus()
+        self.page.keyboard.press("Enter")
+        expect(self.loc("#sr-team-5")).to_have_attribute("open", "")
+        expect(self.loc("#sr-team-5 > summary")).to_be_focused()
+        self.assertEqual(len(self.requests["solo-raid/build"]), 1)
+
+    def test_rebind_invalidates_earlier_account_teams_but_keeps_manual_team(self):
+        self.start()
+        self.tab("solo-raid")
+        self.answer("solo-raid/build", {"ok": True, "text": "旧账号五队",
+                    "plan": {"teams": [{"index": 1, "members": [{"name": "旧队员"}]}]}})
+        self.click("#btn-sr-account")
+        expect(self.loc("#sr-team-1")).to_contain_text("旧队员")
+        self.tab("binding")
+        self.new_bind_link()
+        self.answer("bind/status", self.bound_result("新绑定"))
+        self.click("#btn-bind-status")
+        expect(self.loc("#bind-summary")).to_contain_text("新绑定")
+        self.tab("solo-raid")
+        expect(self.loc("#sr-plan")).to_be_hidden()
+        expect(self.loc("#sr-output")).to_contain_text("请重新编组")
+        expect(self.loc("#btn-sr-share")).to_be_disabled()
+        self.answer("solo-raid/build", {"ok": True, "text": "手工五队",
+                    "plan": {"teams": [{"index": 1, "members": [{"name": "不关联账号的角色"}]}]}})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-team-1")).to_contain_text("不关联账号的角色")
+        self.tab("binding")
+        self.new_bind_link(TOKEN_B)
+        self.answer("bind/status", self.bound_result("再绑定"))
+        self.click("#btn-bind-status")
+        expect(self.loc("#bind-summary")).to_contain_text("再绑定")
+        self.tab("solo-raid")
+        expect(self.loc("#sr-team-1")).to_contain_text("不关联账号的角色")
+        expect(self.loc("#btn-sr-share")).to_be_enabled()
+        self.assertEqual(len(self.requests["solo-raid/build"]), 2)
 
     def test_double_submit_consumes_one_token_unknown_blocks_another_preview(self):
         self.start()
