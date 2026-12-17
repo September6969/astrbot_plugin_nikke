@@ -208,6 +208,24 @@ async def test_workspace_lazy_bootstrap_self_bind_and_five_team_build(tmp_path: 
         assert bind_resp.status == 200
         bind_data = await bind_resp.json()
         assert store.get_bind_session(bind_data["token"]) is not None
+        assert bind_data["expires_in"] == 600
+        status_url = "/workspace/api/bind/status"
+        status_query = {"token": bind_data["token"]}
+        unauth_status = await client.get(status_url, params=status_query)
+        assert unauth_status.status == 401
+        pending = await client.get(status_url, params=status_query, cookies={WORKSPACE_COOKIE: cookie})
+        assert pending.status == 200 and (await pending.json())["status"] == "pending"
+        store.consume_bind_session(
+            bind_data["token"], "fixture_cookie=no_secret", "6543219876", "fake_openid",
+            "Fixture Rebind", "Fixture Rebind", "81", success_status="success",
+        )
+        done = await client.get(status_url, params=status_query, cookies={WORKSPACE_COOKIE: cookie})
+        done_data = await done.json()
+        assert done.status == 200 and done_data["status"] == "success"
+        assert done_data["binding"]["nickname"] == "Fixture Rebind"
+        assert done_data["binding"]["masked_uid"] == "***9876"
+        assert "6543219876" not in str(done_data) and "fixture_cookie" not in str(done_data)
+        assert profile_app.calls == 0 and toolbox.calls == 0
 
         # 按需拉取个人档案
         prof_resp = await client.post(
@@ -228,7 +246,10 @@ async def test_workspace_lazy_bootstrap_self_bind_and_five_team_build(tmp_path: 
         )
         assert sr_resp.status == 200
         sr_json = await sr_resp.json()
-        assert len(sr_json["plan"]["teams"]) == 5
+        assert [team["index"] for team in sr_json["plan"]["teams"]] == [1, 2, 3, 4, 5]
+        assert sr_json["plan"]["damage_total"] is None and sr_json["version_ok"] is False
+        assert any(team["issues"] and not team["members"] for team in sr_json["plan"]["teams"])
+        assert sr_json["saved"] is True and "五队推荐" in sr_json["text"]
         assert toolbox.solo_plans.load("1008611") is not None
 
         # 竞技场独立编辑器跳转链接

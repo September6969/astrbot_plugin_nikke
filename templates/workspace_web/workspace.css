@@ -217,3 +217,40 @@ summary { cursor: pointer; font-size: 13px; color: var(--accent); font-weight: 6
   border-radius: 8px;
   z-index: 99;
 }
+
+#bind-flow { overflow-wrap: anywhere; }
+#bind-flow .btn, #btn-start-bind { min-height: 44px; }
+#btn-bind-status { margin-top: 8px; }
+
+#tab-solo-raid .btn, #tab-solo-raid .inline-form > input, #tab-solo-raid .inline-form > select { min-height: 44px; }
+#tab-solo-raid .inline-form > input, #tab-solo-raid .inline-form > select { min-width: 0; max-width: 100%; }
+#tab-solo-raid .flex-grow { flex-basis: 17rem; }
+#sr-plan { margin: 14px 0; overflow-wrap: anywhere; }
+#sr-plan-heading { margin: 0 0 4px; font-size: 17px; }
+.sr-diagnostics {
+  display: grid;
+  grid-template: "notes" auto "teams" auto / minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  margin-top: 10px;
+}
+#sr-notes { grid-area: notes; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+#sr-notes h4 { margin: 0; font-size: 14px; }
+#sr-jumps:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
+#sr-jumps a { display: inline-flex; align-items: center; min-height: 44px; padding: 3px 8px; }
+#sr-issues { color: var(--warn); padding-inline-start: 1.3rem; margin: 0; }
+#sr-teams { grid-area: teams; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sr-team { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.sr-team summary { min-height: 44px; padding: 10px 12px; font-size: 14px; }
+.sr-team.sr-attention > summary { color: var(--warn); }
+.sr-team[open] > summary { border-bottom: 1px solid var(--border); }
+.sr-members, .sr-team-issues { margin: 8px 10px 8px 30px; padding: 0; }
+.sr-members li { padding: 3px 4px; }
+.sr-members small { margin-inline-start: 8px; color: var(--accent); }
+.sr-members .sr-empty, .sr-damage { color: var(--muted); }
+.sr-team-issues { color: var(--warn); }
+.sr-damage { padding: 8px 12px; }
+#sr-text { margin-top: 10px; }
+@media (min-width: 760px) {
+  .sr-diagnostics { grid-template: "teams notes" auto / minmax(0, 2fr) minmax(14rem, 1fr); }
+}

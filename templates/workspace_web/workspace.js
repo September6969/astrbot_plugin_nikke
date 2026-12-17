@@ -6,7 +6,6 @@ import { mountRoster } from "./roster.js";
     binding: null,
     expired: false,
     shareTargetAvailable: false,
-    bindToken: "",
   };
 
   const shareResults = Object.fromEntries(Object.entries({
@@ -20,6 +19,9 @@ import { mountRoster } from "./roster.js";
   ]);
   let preview = null;
   let bindingRevision = 0;
+  let lastSavedPush = null;
+  let bindAttempt = null;
+  let bindStarting = false;
 
   function el(id) {
     return document.getElementById(id);
@@ -64,6 +66,7 @@ import { mountRoster } from "./roster.js";
   }
 
   let soloContextLoaded = false;
+  let raidUsesAccount = false;
 
   async function loadSoloRaidContext() {
     const banner = el("sr-season-banner");
@@ -92,6 +95,107 @@ import { mountRoster } from "./roster.js";
     }
   }
 
+  const raidBurst = new Map([
+    ["Step1", "B1"], ["Step2", "B2"], ["Step3", "B3"], ["AllStep", "全阶"],
+  ]);
+  const asText = (value) => typeof value === "string" ? value.trim() : "";
+  const raidIssues = (value) => Array.isArray(value) ? value.map(asText).filter(Boolean) : [];
+
+  function raidElement(tag, text, className) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function raidDamage(value, verified) {
+    if (!Number.isSafeInteger(value) || value < 0) return "未知";
+    return verified ? `${value.toLocaleString("zh-CN")}（模型参考）` : "未核验";
+  }
+
+  function clearRaidPlan() {
+    el("sr-plan").hidden = true;
+    el("sr-teams").replaceChildren();
+    el("sr-jumps").replaceChildren();
+    el("sr-issues").replaceChildren();
+    el("sr-plan-meta").textContent = "";
+    el("sr-text").open = true;
+  }
+
+  function renderRaidPlan({ plan, version_ok: verified, saved }) {
+    if (!Array.isArray(plan?.teams)) return;
+    const byIndex = new Map();
+    for (const team of plan.teams) {
+      const index = team?.index;
+      if (Number.isInteger(index) && index >= 1 && index <= 5 && !byIndex.has(index)) {
+        byIndex.set(index, team);
+      }
+    }
+    if (!byIndex.size) return;
+
+    const teamCards = [];
+    const jumps = [];
+    let firstAttention = null;
+    for (let index = 1; index <= 5; ++index) {
+      const team = byIndex.get(index);
+      const slots = Array.isArray(team?.members) ? team.members : [];
+      const names = Array.from({ length: 5 }, (_, i) => asText(slots[i]?.name) || asText(slots[i]?.name_code));
+      const filled = names.filter(Boolean).length;
+      const issues = raidIssues(team?.issues);
+      const chain = team?.chain_ok === true ? "爆裂链完整"
+        : team?.chain_ok === false ? "爆裂链不完整" : "爆裂链未知";
+      const details = raidElement("details", "", "sr-team");
+      details.id = `sr-team-${index}`;
+      details.append(raidElement("summary", `第 ${index} 队 · ${team ? `${filled}/5 人 · ${chain}` : "队伍资料未返回"}`));
+      if (!team || filled < 5 || team.chain_ok !== true || issues.length) {
+        details.classList.add("sr-attention");
+        firstAttention ??= details;
+        const jump = raidElement("a", `第 ${index} 队`);
+        jump.href = `#${details.id}`;
+        jump.addEventListener("click", (event) => {
+          event.preventDefault();
+          details.open = true;
+          details.firstElementChild.focus({ preventScroll: true });
+          details.scrollIntoView({ block: "start" });
+        });
+        jumps.push(jump);
+      }
+      if (team) {
+        const roster = document.createElement("ol");
+        roster.className = "sr-members";
+        for (let slot = 0; slot < names.length; ++slot) {
+          const item = raidElement("li", names[slot] || "待补位", names[slot] ? "" : "sr-empty");
+          if (names[slot]) item.append(raidElement("small", raidBurst.get(slots[slot].burst) || "爆裂未知"));
+          roster.append(item);
+        }
+        details.append(roster);
+        if (issues.length) {
+          const list = document.createElement("ul");
+          list.className = "sr-team-issues";
+          list.append(...issues.map((issue) => raidElement("li", issue)));
+          details.append(list);
+        }
+      }
+      details.append(raidElement("p", `预估伤害：${raidDamage(team?.damage, verified === true)}`, "sr-damage muted"));
+      teamCards.push(details);
+    }
+    (firstAttention ?? teamCards[0]).open = true;
+    el("sr-teams").replaceChildren(...teamCards);
+    el("sr-jumps").replaceChildren(...jumps);
+    el("sr-jumps").hidden = !jumps.length;
+    const issues = raidIssues(plan.issues);
+    el("sr-issues").replaceChildren(...issues.map((issue) => raidElement("li", issue)));
+    el("sr-issues").hidden = !issues.length;
+    el("sr-issues-empty").hidden = Boolean(issues.length || jumps.length);
+    el("sr-plan-meta").textContent = [
+      asText(plan.season_name),
+      `五队总预估：${raidDamage(plan.damage_total, verified === true)}`,
+      saved === true ? "已保存" : saved === false ? "未保存" : "保存状态未知",
+    ].filter(Boolean).join(" ｜ ");
+    el("sr-plan").hidden = false;
+    el("sr-text").open = false;
+  }
+
   function switchTab(tabId) {
     document.querySelectorAll(".tab").forEach((b) => {
       const active = b.dataset.tab === tabId;
@@ -113,6 +217,120 @@ import { mountRoster } from "./roster.js";
       return;
     }
     box.textContent = `已绑定：${b.nickname} | 服务器 ${b.area_id || "?"} | 尾号 ${b.masked_uid || "***"} | 凭据状态：${b.cookie_valid ? "有效" : "已过期需重绑"} | 每日汇总：${b.push_enabled ? "开启" : "关闭"}`;
+  }
+
+  function setBindingSummary(binding) {
+    state.binding = binding;
+    renderBindSummary(binding);
+    el("push-current").textContent = binding?.bound
+      ? `当前每日汇总：${binding.push_enabled ? "开启" : "关闭"}` : "未绑定账号，无法保存每日汇总设置。";
+  }
+
+  function retireBindAttempt(message) {
+    clearTimeout(bindAttempt?.timer);
+    bindAttempt = null;
+    el("bind-flow").hidden = false;
+    el("bind-links").hidden = true;
+    el("bind-link").removeAttribute("href");
+    const check = el("btn-bind-status");
+    check.hidden = check.disabled = true;
+    el("bind-poll-status").textContent = message;
+  }
+
+  async function startBind() {
+    if (bindStarting || state.expired || !state.csrf) return;
+    bindStarting = true;
+    el("btn-start-bind").disabled = true;
+    // Retire the old link even while requesting its replacement.
+    retireBindAttempt("正在生成绑定链接…");
+    const requestedAt = Date.now();
+    try {
+      const d = await apiFetch("/workspace/api/bind/start", { method: "POST", signal: AbortSignal.timeout(12000) });
+      if (state.expired) return;
+      const token = d.token;
+      const ttl = d.expires_in;
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(token)
+          || !Number.isInteger(ttl) || ttl <= 0 || ttl > 86400
+          || new URL(d.bind_url, location.origin).href !== new URL(`/bind/${token}`, location.origin).href
+          || new URL(d.download_url, location.origin).href !== new URL("/download", location.origin).href) {
+        throw new Error("未收到有效的绑定链接。");
+      }
+      const expiresAt = requestedAt + ttl * 1000;
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        retireBindAttempt("绑定链接已过期，请重新生成。");
+        return;
+      }
+      const attempt = { token, expiresAt, checking: false };
+      bindAttempt = attempt;
+      attempt.timer = setTimeout(() => {
+        if (bindAttempt === attempt) retireBindAttempt("绑定链接已过期，请重新生成。");
+      }, remaining);
+      el("bind-link").href = d.bind_url;
+      el("bind-ext").href = d.download_url;
+      el("bind-links").hidden = false;
+      el("btn-bind-status").hidden = el("btn-bind-status").disabled = false;
+      el("bind-poll-status").textContent = "请在绑定页完成扩展提交，再回来检查状态。";
+    } catch (err) {
+      if (!state.expired) retireBindAttempt(`未能生成绑定链接：${err.message} 请重试。`);
+    } finally {
+      bindStarting = false;
+      el("btn-start-bind").disabled = state.expired;
+    }
+  }
+
+  async function checkBindStatus() {
+    const attempt = bindAttempt;
+    if (!attempt || attempt.checking || state.expired) return;
+    if (Date.now() >= attempt.expiresAt) {
+      retireBindAttempt("绑定链接已过期，请重新生成。");
+      return;
+    }
+    const output = el("bind-poll-status");
+    const check = el("btn-bind-status");
+    const confirmedPushAtStart = lastSavedPush;
+    attempt.checking = check.disabled = true;
+    output.textContent = "正在检查这次绑定…";
+    try {
+      const query = new URLSearchParams({ token: attempt.token });
+      const d = await apiFetch(`/workspace/api/bind/status?${query}`, { signal: AbortSignal.timeout(12000) });
+      if (bindAttempt !== attempt || state.expired) return;
+      if (Date.now() >= attempt.expiresAt || d.expired || d.status === "expired") {
+        retireBindAttempt("绑定链接已过期，请重新生成。");
+      } else if (["success", "consumed", "bound"].includes(d.status) && d.binding?.bound === true) {
+        bindingRevision += 1;
+        setBindingSummary(confirmedPushAtStart === lastSavedPush
+          ? d.binding : { ...d.binding, push_enabled: lastSavedPush.enabled });
+        // Account-derived data must not remain shareable after another bind.
+        invalidateResult("profile");
+        el("profile-output").textContent = "绑定状态已更新，点击「读取我的进度」加载当前档案。";
+        if (raidUsesAccount) {
+          raidUsesAccount = false;
+          invalidateResult("solo_raid");
+          clearRaidPlan();
+          el("sr-trust-badge").textContent = "";
+          el("sr-output").textContent = "绑定状态已更新，请重新编组。";
+        }
+        retireBindAttempt(d.binding.cookie_valid === false
+          ? "此次绑定已提交，但当前凭据不可用，请重新生成链接绑定。"
+          : "绑定已完成，已刷新账号摘要。档案仍按需读取。");
+      } else if (d.status === "pending") {
+        output.textContent = "这次绑定尚未完成。请在绑定页提交后再检查。";
+      } else if (d.status === "failed") {
+        output.textContent = `这次绑定未通过：${d.error || "请在绑定页核对后重新提交。"}`;
+      } else {
+        output.textContent = "暂未核实绑定结果，请稍后再检查。";
+      }
+    } catch (err) {
+      if (bindAttempt !== attempt || state.expired) return;
+      if (err.code === "BIND_SESSION_MISSING" || err.status === 410) {
+        retireBindAttempt("这次绑定链接已失效，请重新生成。");
+      } else {
+        output.textContent = `这次状态未查到：${err.message} 请重试。`;
+      }
+    } finally {
+      if (bindAttempt === attempt && !state.expired) attempt.checking = check.disabled = false;
+    }
   }
 
   function dismissPreview() {
@@ -222,12 +440,10 @@ import { mountRoster } from "./roster.js";
     const data = await apiFetch("/workspace/api/bootstrap");
     if (bindingRevision !== revision || state.expired) return;
     state.csrf = data.csrf || "";
+    el("btn-start-bind").disabled = !state.csrf || bindStarting;
     state.shareTargetAvailable = Boolean(data.share_target?.available);
     el("session-meta").textContent = `指挥官 ${data.actor_label} ｜ QQ 分享目标：${data.share_target?.label || "无"}`;
-    state.binding = data.binding;
-    renderBindSummary(state.binding);
-    el("push-current").textContent = state.binding?.bound
-      ? `当前每日汇总：${state.binding.push_enabled ? "开启" : "关闭"}` : "未绑定账号，无法保存每日汇总设置。";
+    setBindingSummary(data.binding);
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -240,14 +456,8 @@ import { mountRoster } from "./roster.js";
       window.location.replace("/hall");
     });
 
-    el("btn-start-bind")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/bind/start", { method: "POST" });
-      state.bindToken = d.token;
-      el("bind-link").href = d.bind_url;
-      el("bind-ext").href = d.download_url;
-      el("bind-flow").hidden = false;
-      el("bind-poll-status").textContent = "绑定链接已生成（10 分钟有效），请在上方打开并完成扩展提交。";
-    });
+    el("btn-start-bind").addEventListener("click", startBind);
+    el("btn-bind-status").addEventListener("click", checkBindStatus);
 
     el("btn-load-profile")?.addEventListener("click", () => runResult(
       "profile", "profile-output", "正在拉取个人进度…",
@@ -268,19 +478,27 @@ import { mountRoster } from "./roster.js";
     mountRoster(apiFetch);
 
     async function buildSoloRaid(source) {
+      const members = el("sr-manual-pool").value;
+      raidUsesAccount = source === "account" && !members.trim();
       el("sr-trust-badge").textContent = "";
+      clearRaidPlan();
       return runResult("solo_raid", "sr-output", "正在编组与调用固定估伤引擎…",
         () => apiFetch("/workspace/api/solo-raid/build", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source,
-            members: el("sr-manual-pool").value,
+            members,
             boss_element: el("sr-boss-element")?.value || "",
             save: el("sr-save-plan").checked,
           }),
         }), (d) => {
-          el("sr-trust-badge").textContent = `引擎校验：${d.version_trust} (verified=${d.version_ok})`;
+          if (asText(d.text)) {
+            el("sr-trust-badge").textContent = d.version_ok === true
+              ? "估伤引擎已核验，伤害仍仅供参考。"
+              : "估伤引擎未核验，请勿将估伤用于排名。";
+            renderRaidPlan(d);
+          }
           return d.text;
         },
       );
@@ -567,6 +785,7 @@ import { mountRoster } from "./roster.js";
           return;
         }
         bindingRevision += 1;
+        lastSavedPush = { enabled };
         if (state.binding?.bound) {
           state.binding.push_enabled = enabled;
           renderBindSummary(state.binding);
@@ -585,7 +804,7 @@ import { mountRoster } from "./roster.js";
     el("btn-toggle-push-off").addEventListener("click", () => savePush(false));
     el("btn-check-binding").addEventListener("click", () => {
       switchTab("binding");
-      init().catch((err) => { el("bind-summary").textContent = `无法刷新绑定状态：${err.message}`; });
+      init().catch((err) => { if (!state.expired) showToast(`无法刷新绑定状态：${err.message}`); });
     });
 
     const clearDialog = el("clear-growth-dialog");
