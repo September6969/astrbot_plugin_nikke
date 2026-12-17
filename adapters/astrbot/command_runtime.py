@@ -76,114 +76,77 @@ class NikkeCommandRuntime:
             if self._handlers.arena is None:
                 yield event.plain_result("竞技场功能当前未启用。")
                 return
-            async for result in self._dispatch(event, self._handlers.arena, action=arg1, value=arg2):
-                yield result
+            replies = self._dispatch(event, self._handlers.arena, action=arg1, value=arg2)
+        elif key in {"tower", "塔层"}:
+            replies = self._dispatch(event, self._handlers.tower, tower=arg1, floor=arg2)
+        elif key in {"voice", "语音"}:
+            replies = self._adapters.voice.voice_settings(event, arg1, arg2)
+        elif key in {"tarot", "塔罗"}:
+            replies = self._dispatch(event, self._handlers.tarot, action=arg1, value=arg2)
+        elif key in {"大厅", "hall", "工作台", "workspace", "workbench"} and self._handlers.portal is not None:
+            mode = "hall" if key in {"大厅", "hall"} else "workspace"
+            replies = self._dispatch(event, self._handlers.portal, mode=mode)
+        elif key in {"", "帮助", "help"}:
+            yield event.plain_result(self._help_text(event, arg1, arg2))
             return
-        if key in {"tower", "塔层"}:
-            async for result in self._dispatch(event, self._handlers.tower, tower=arg1, floor=arg2):
-                yield result
-            return
-        if key in {"voice", "语音"}:
-            async for result in self._adapters.voice.voice_settings(event, arg1, arg2):
-                yield result
-            return
-        if key in {"tarot", "塔罗"}:
-            async for result in self._dispatch(event, self._handlers.tarot, action=arg1, value=arg2):
-                yield result
-            return
-        portal_mode = "hall" if key in {"大厅", "hall"} else ("workspace" if key in {"工作台", "workspace", "workbench"} else "")
-        if portal_mode and self._handlers.portal is not None:
-            async for result in self._dispatch(event, self._handlers.portal, mode=portal_mode):
-                yield result
-            return
-        if key in {"", "帮助", "help"}:
-            include_admin = self._is_admin(event)
-            arena_handler = self._handlers.arena
-            arena_enabled = bool(arena_handler and arena_handler.enabled)
-            web_routes = getattr(arena_handler, "web_routes", None)
-            community_enabled = self._writes_enabled() and bool(getattr(self._handlers.daily, "_extra_automation", None))
-            renewal_enabled = self._writes_enabled() and bool(getattr(self._handlers.account, "_session_handler", None))
-            if arg1.strip().casefold() in {"详解", "detail"}:
-                yield event.plain_result(help_detail(
-                    arg2, include_admin=include_admin, arena_enabled=arena_enabled,
-                    web_enabled=bool(web_routes and web_routes.active()),
-                    community_enabled=community_enabled,
-                    renewal_enabled=renewal_enabled,
-                ))
-            elif not arg1.strip():
-                yield event.plain_result(help_home(PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled))
-            else:
-                yield event.plain_result(help_category(
-                    arg1, PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled,
-                    web_enabled=bool(web_routes and web_routes.active()),
-                    community_enabled=community_enabled, renewal_enabled=renewal_enabled))
-            return
-        if key in {"账号", "account"}:
-            async for result in self._account(event, "account", action=arg1, value=arg2):
-                yield result
-            return
-        if key in {"我的", "me", "progress"}:
-            async for result in self._dispatch(event, self._handlers.profile):
-                yield result
-            return
-        if key in {"查询", "query"}:
-            async for result in self.query(event, arg1, arg2):
-                yield result
-            return
-        if key in {"签到", "daily", "claim", "日常", "routine"}:
+        elif key in {"账号", "account"}:
+            replies = self._account(event, "account", action=arg1, value=arg2)
+        elif key in {"我的", "me", "progress"}:
+            replies = self._dispatch(event, self._handlers.profile)
+        elif key in {"查询", "query"}:
+            replies = self.query(event, arg1, arg2)
+        elif key in {"签到", "daily", "claim", "日常", "routine"}:
             scope = "signin" if key == "签到" else "community"
-            async for result in self._dispatch(event, self._handlers.daily, action=arg1, value=arg2, scope=scope):
-                yield result
-            return
-        if key in {"兑换", "cdk"}:
-            async for result in self._cdk(event, arg1, arg2):
-                yield result
-            return
-        if key in {"战役", "campaign", "关卡", "stage"}:
-            async for result in self._dispatch(event, self._handlers.campaign, stage=arg1, mode=arg2):
-                yield result
-            return
-        if key in {"日程", "schedule"}:
+            replies = self._dispatch(event, self._handlers.daily, action=arg1, value=arg2, scope=scope)
+        elif key in {"兑换", "cdk"}:
+            replies = self._cdk(event, arg1, arg2)
+        elif key in {"战役", "campaign", "关卡", "stage"}:
+            replies = self._dispatch(event, self._handlers.campaign, stage=arg1, mode=arg2)
+        elif key in {"日程", "schedule"}:
             if is_calendar_board_group(arg1):
-                async for result in self._dispatch_tool(event, "gacha", arg1, ""):
-                    yield result
-                return
-            if key == "schedule" and ":" in arg1 and self._is_admin(event):
-                async for result in self._account(event, "schedule", value=arg1):
-                    yield result
+                replies = self._dispatch_tool(event, "gacha", arg1, "")
+            elif key == "schedule" and ":" in arg1 and self._is_admin(event):
+                replies = self._account(event, "schedule", value=arg1)
             else:
-                async for result in self._dispatch(event, self._handlers.calendar, horizon=arg1, page=arg2):
-                    yield result
-            return
-        if key in {"公告", "news", "announcement"}:
-            async for result in self._announcement(event, arg1, arg2):
-                yield result
-            return
-        if key in {"攻略", "guide", "guides"}:
-            async for result in self._dispatch(event, self._handlers.guide, category=arg1, page=arg2 or "1"):
-                yield result
-            return
-        if key in {"突袭", "联盟突袭", "raid", "union_raid"}:
+                replies = self._dispatch(event, self._handlers.calendar, horizon=arg1, page=arg2)
+        elif key in {"公告", "news", "announcement"}:
+            replies = self._announcement(event, arg1, arg2)
+        elif key in {"攻略", "guide", "guides"}:
+            replies = self._dispatch(event, self._handlers.guide, category=arg1, page=arg2 or "1")
+        elif key in {"突袭", "联盟突袭", "raid", "union_raid"}:
             operation = "ranking" if arg1 in {"排名", "ranking"} else (
                 "member" if arg1 in {"我的", "my"} else ("overview" if not arg1 else "invalid")
             )
-            async for result in self._dispatch(event, self._handlers.raid, operation=operation, page=arg2 or "1"):
-                yield result
-            return
-        selected_tool = toolbox_feature(key)
-        if selected_tool is not None:
-            async for result in self._dispatch_tool(event, selected_tool, arg1, arg2):
-                yield result
-            return
-        if key in {"管理", "admin"}:
-            umo = str(getattr(event, "unified_msg_origin", "") or "")
-            async for result in self._dispatch(
-                event, self._handlers.account, operation="admin", action=arg1, value=arg2, unified_msg_origin=umo
-            ):
-                yield result
-            return
-        async for result in self._legacy(event, key, arg1, arg2):
+            replies = self._dispatch(event, self._handlers.raid, operation=operation, page=arg2 or "1")
+        elif (feature := toolbox_feature(key)) is not None:
+            replies = self._dispatch_tool(event, feature, arg1, arg2)
+        elif key in {"管理", "admin"}:
+            replies = self._account(event, "admin", action=arg1, value=arg2)
+        else:
+            replies = self._legacy(event, key, arg1, arg2)
+
+        async for result in replies:
             yield result
+
+    def _help_text(self, event: AstrMessageEvent, category: str, detail: str) -> str:
+        include_admin = self._is_admin(event)
+        arena = self._handlers.arena
+        arena_enabled = bool(arena and arena.enabled)
+        if not category.strip():
+            return help_home(PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled)
+        web_routes = getattr(arena, "web_routes", None)
+        web_enabled = bool(web_routes and web_routes.active())
+        community_enabled = self._writes_enabled() and bool(getattr(self._handlers.daily, "_extra_automation", None))
+        renewal_enabled = self._writes_enabled() and bool(getattr(self._handlers.account, "_session_handler", None))
+        if category.strip().casefold() in {"详解", "detail"}:
+            return help_detail(
+                detail, include_admin=include_admin, arena_enabled=arena_enabled,
+                web_enabled=web_enabled, community_enabled=community_enabled, renewal_enabled=renewal_enabled,
+            )
+        return help_category(
+            category, PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled,
+            web_enabled=web_enabled, community_enabled=community_enabled, renewal_enabled=renewal_enabled,
+        )
 
     async def query(self, event: AstrMessageEvent, kind: str = "", value: str = ""):
         key = kind.strip().casefold()

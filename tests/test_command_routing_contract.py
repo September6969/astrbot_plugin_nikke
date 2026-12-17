@@ -281,3 +281,28 @@ def test_broad_class_level_forwarders_are_absent() -> None:
 
     assert "__getattr__" not in NikkePlugin.__dict__
     assert "__getattr__" not in NikkeCommandRuntime.__dict__
+
+
+@pytest.mark.asyncio
+async def test_dispatch_preserves_reply_order_and_partial_stream_errors():
+    from astrbot_plugin_nikke.application.commands.contracts import ImageReply
+
+    class MultiReply:
+        async def handle(self, context):
+            return CommandResult((TextReply("先说明"), ImageReply("fixture.png"), TextReply("再补充")))
+
+    class InterruptedVoice:
+        async def voice_settings(self, event, action, value):
+            yield event.plain_result("已开始")
+            raise RuntimeError("合成错误")
+
+    plugin = make_plugin_shell()
+    plugin.handlers.campaign = MultiReply()
+    assert await _route(plugin, "stage") == [
+        ("plain", "先说明"), ("image", "fixture.png"), ("plain", "再补充"),
+    ]
+    plugin.adapters.voice = InterruptedVoice()
+    replies = plugin.nikke(Event(), "语音")
+    assert await anext(replies) == ("plain", "已开始")
+    with pytest.raises(RuntimeError, match="合成错误"):
+        await anext(replies)
