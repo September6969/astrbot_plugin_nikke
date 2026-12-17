@@ -115,6 +115,7 @@ class UnionOverviewT2IPayloadBuilder:
             bosses.append(
                 {
                     "name": "首领记录未返回",
+                    "boss_image_data_uri": None,
                     "hp": "Unknown",
                     "percent": "Unknown",
                     "bar": None,

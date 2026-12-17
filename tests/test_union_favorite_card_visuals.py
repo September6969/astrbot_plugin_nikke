@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from jinja2 import Environment
+from jinja2 import Environment, StrictUndefined
 from PIL import Image
 import pytest
 
@@ -96,7 +96,7 @@ async def render_entry(browser, output, assets=None):
     async def native(template, payload, *, options):
         assert options["type"] == "png" and options["full_page"]
         assert options["viewport"]["width"] == 1080
-        markup = Environment(autoescape=False).from_string(template).render(**payload)
+        markup = Environment(autoescape=False, undefined=StrictUndefined).from_string(template).render(**payload)
         assert 'script-src \'none\'' in markup and 'img-src data:' in markup
         await page.set_viewport_size(options["viewport"])
         await page.set_content(markup, wait_until="load")
@@ -163,7 +163,11 @@ async def test_chromium_overview_missing_max_and_zero_are_distinct(tmp_path):
             )
             assert "0.0%" not in await bosses.nth(1).inner_text()
             assert LONG_NAME.strip() in await bosses.nth(2).inner_text()
-            assert await page.locator(".boss-row.is-placeholder").count() == 2
+            # 三个真实返回、两个纯占位：严格模板也不得造出头像、血条或虚构百分比。
+            missing = page.locator(".boss-row.is-placeholder")
+            assert await missing.count() == 2
+            assert await missing.locator("img, .hp-track, .boss-percent").count() == 0
+            assert await missing.locator(".boss-reading .state").all_text_contents() == ["未返回"] * 2
             await assert_layout(page, ".boss-percent, .hp-unknown, .raid-state-metrics dd")
         finally:
             await browser.close()
