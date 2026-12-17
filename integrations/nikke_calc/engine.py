@@ -27,7 +27,6 @@ import contextlib
 import ctypes
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -36,24 +35,37 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
-from urllib.parse import urlparse
 
-ENGINE_REPO = "Jgaram/nikke-calc"
-PINNED_COMMIT = "67835ca3033a95482749ea2db35a8ee2a0856a92"
-ENGINE_SOURCE_URL = f"https://github.com/{ENGINE_REPO}/tree/{PINNED_COMMIT}"
-ENGINE_PAGE_URL = "https://nikkehub.com/zh-tw/about"
-LICENSE = "MIT"
+# 保留原有 engine 导入路径，协议与数据归属于各自模块。
+from .assessment import GitEvidence, assemble_estimate, batch_timeout_result
+from .contracts import (
+    COMMIT_SHA,
+    ENGINE_PAGE_URL,
+    ENGINE_REPO,
+    ENGINE_SOURCE_URL,
+    LICENSE,
+    PINNED_COMMIT,
+    VERSION_TRUST_GIT_PINNED,
+    VERSION_TRUST_MISMATCH_OR_DIRTY,
+    VERSION_TRUST_SELF_REPORTED,
+    VERSION_TRUST_UNVERIFIED,
+    EngineEstimate,
+    EngineTeamEstimate,
+)
+from .protocol import (
+    ELEMENT_CODES as ELEMENT_CODES,
+    EngineNameMappingError,
+    build_request,
+    decode_team_output,
+    load_name_mapping,
+    load_name_mapping_with_meta,
+)
+
 MAX_OUTPUT_BYTES = 256 * 1024
 DEFAULT_BATCH_TIMEOUT = 180.0
 DEFAULT_CLEANUP_TIMEOUT = 3.0
 DEFAULT_PIPE_DRAIN_TIMEOUT = 0.25
 
-VERSION_TRUST_GIT_PINNED = "git_verified_pinned"
-VERSION_TRUST_SELF_REPORTED = "self_reported_unverified"
-VERSION_TRUST_UNVERIFIED = "unverified"
-VERSION_TRUST_MISMATCH_OR_DIRTY = "mismatch_or_dirty"
-
-_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _ENV_ALLOWLIST = (
     "PATH",
     "SYSTEMROOT",
@@ -71,47 +83,10 @@ _ENV_ALLOWLIST = (
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
 )
-ELEMENT_CODES = {
-    "燃烧": "작열", "风压": "풍압", "铁甲": "철갑", "电击": "전격", "水冷": "수냉",
-    "Fire": "작열", "Wind": "풍압", "Iron": "철갑", "Electric": "전격", "Electronic": "전격", "Water": "수냉",
-}
-
-
-class EngineNameMappingError(ValueError):
-    """角色名称映射文件不符合合同。"""
 
 
 class _OutputLimitExceeded(RuntimeError):
     """外部引擎流输出超过允许上限。"""
-
-
-@dataclass(frozen=True, slots=True)
-class EngineTeamEstimate:
-    index: int
-    damage: int | None
-    error: str = ""
-    commit: str = ""
-    dirty: bool | None = None
-    cleanup_error: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class EngineEstimate:
-    available: bool
-    teams: tuple[EngineTeamEstimate, ...] = ()
-    total: int | None = None
-    commit: str = ""
-    dirty: bool | None = None
-    label: str = ""
-    note: str = ""
-    reason: str = ""
-    version_trust: str = VERSION_TRUST_UNVERIFIED
-    cleanup_failures: tuple[str, ...] = ()
-
-    @property
-    def version_ok(self) -> bool:
-        """仅当由独立 .git 核验为固定 clean commit 时才返回 True；自报版本绝不视为 True。"""
-        return self.version_trust == VERSION_TRUST_GIT_PINNED
 
 
 @dataclass(slots=True, eq=False)
@@ -467,49 +442,10 @@ def _inspect_git_repo(engine_path: Path) -> tuple[bool, str, bool | None, str]:
     if head.returncode != 0 or status.returncode != 0:
         return True, "", None, "无法核验 nikke-calc Git 仓库状态"
     commit = head.stdout.strip().casefold()
-    if not _COMMIT_RE.fullmatch(commit):
+    if not COMMIT_SHA.fullmatch(commit):
         return True, "", None, "nikke-calc Git HEAD 不是合法 40 位 SHA"
     dirty = bool(status.stdout.strip())
     return True, commit, dirty, ""
-
-
-def load_name_mapping_with_meta(path: str | Path) -> tuple[dict[str, str], str]:
-    """读取“本地角色名/name_code → 引擎官方名”映射及声明的 engine_commit。"""
-    target = Path(path)
-    if not target.is_file():
-        raise EngineNameMappingError(f"未找到角色名称映射：{target.name}")
-    try:
-        payload = json.loads(target.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise EngineNameMappingError(f"名称映射无法读取：{target.name}") from exc
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise EngineNameMappingError("名称映射不是合法 UTF-8 JSON") from exc
-    if not isinstance(payload, Mapping) or payload.get("schema_version") != 1:
-        raise EngineNameMappingError("名称映射 schema_version 必须为 1")
-    if payload.get("engine_repo") != ENGINE_REPO:
-        raise EngineNameMappingError(f"名称映射必须声明 engine_repo={ENGINE_REPO}")
-    commit = str(payload.get("engine_commit") or "").strip().casefold()
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise EngineNameMappingError("名称映射 engine_commit 必须是 40 位小写 SHA")
-    source = str(payload.get("source_url") or "")
-    parsed = urlparse(source)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
-        raise EngineNameMappingError("名称映射 source_url 必须是无凭据 HTTPS")
-    names = payload.get("names")
-    if not isinstance(names, Mapping) or not names:
-        raise EngineNameMappingError("名称映射 names 必须是非空对象")
-    result: dict[str, str] = {}
-    for local, official in names.items():
-        if not isinstance(local, str) or not local.strip() or not isinstance(official, str) or not official.strip():
-            raise EngineNameMappingError("名称映射的键和值都必须是非空字符串")
-        result[local.strip()] = official.strip()
-    return result, commit
-
-
-def load_name_mapping(path: str | Path) -> dict[str, str]:
-    """读取“本地角色名/name_code → 引擎官方名”映射；不内置任何游戏名称表。"""
-    mapping, _ = load_name_mapping_with_meta(path)
-    return mapping
 
 
 class SoloRaidDamageEngine:
@@ -688,28 +624,8 @@ class SoloRaidDamageEngine:
             return self.mapping_error or "缺少角色名称映射（data/nikke/solo-raid-engine-names.json）"
         return "引擎可用"
 
-    def _engine_name(self, member: Any) -> str | None:
-        for key in (
-            str(getattr(member, "name_code", "") or "").strip(),
-            str(getattr(member, "resource_id", "") or "").strip(),
-            str(getattr(member, "name", "") or "").strip(),
-        ):
-            if key and key in self.mapping:
-                return self.mapping[key]
-        return None
-
     def _request(self, team: Any, boss_element: str) -> dict[str, Any]:
-        squad = [self._engine_name(member) for member in getattr(team, "members", ())]
-        if any(name is None for name in squad):
-            raise EngineNameMappingError("队伍中有成员缺少引擎官方名映射")
-        request: dict[str, Any] = {
-            "squad": squad,
-            "sim": {"duration": 180, "expected": True, "seed": 0},
-        }
-        code = ELEMENT_CODES.get(str(boss_element or "").strip())
-        if code:
-            request["enemy"] = {"code": code}
-        return request
+        return build_request(team, boss_element, self.mapping)
 
     async def _run_team_subprocess(
         self,
@@ -872,46 +788,28 @@ class SoloRaidDamageEngine:
             msg = early_error if not cleanup_err else f"{early_error}；进程树清理异常：{cleanup_err}"
             return EngineTeamEstimate(index, None, msg, cleanup_error=cleanup_err)
 
-        text = stdout_bytes.decode("utf-8", errors="replace").strip()
-        if returncode != 0:
-            detail = _engine_error(text) or stderr_bytes.decode("utf-8", errors="replace").strip()[:200]
-            return EngineTeamEstimate(
-                index, None, detail or "引擎返回非零状态", cleanup_error=cleanup_err
-            )
-        lines = [line for line in text.splitlines() if line.strip()]
-        if not lines:
-            return EngineTeamEstimate(index, None, "引擎输出不是 JSON", cleanup_error=cleanup_err)
-        try:
-            payload = json.loads(lines[-1])
-        except ValueError:
-            return EngineTeamEstimate(index, None, "引擎输出不是 JSON", cleanup_error=cleanup_err)
-        if not isinstance(payload, Mapping):
-            return EngineTeamEstimate(index, None, "引擎输出不是 JSON 对象", cleanup_error=cleanup_err)
-        error_obj = payload.get("error")
-        if isinstance(error_obj, Mapping):
-            return EngineTeamEstimate(
-                index, None, str(error_obj.get("message") or "引擎输入错误"), cleanup_error=cleanup_err
-            )
-        if error_obj not in (None, "", False):
-            return EngineTeamEstimate(index, None, "引擎返回异常错误字段", cleanup_error=cleanup_err)
-        damage = payload.get("total_damage")
-        if isinstance(damage, bool) or not isinstance(damage, int) or damage < 0:
-            return EngineTeamEstimate(
-                index, None, "引擎结果缺少有效 total_damage", cleanup_error=cleanup_err
-            )
-        evaluator = payload.get("evaluator") if isinstance(payload.get("evaluator"), Mapping) else {}
-        commit = str(evaluator.get("commit") or "").strip().casefold()
-        if not _COMMIT_RE.fullmatch(commit):
-            commit = ""
-        dirty = evaluator.get("dirty") if isinstance(evaluator.get("dirty"), bool) else None
-        return EngineTeamEstimate(
-            index,
-            damage,
-            cleanup_err and f"进程树清理异常：{cleanup_err}",
-            commit,
-            dirty,
-            cleanup_error=cleanup_err,
-        )
+        return decode_team_output(index, stdout_bytes, stderr_bytes, returncode, cleanup_err)
+
+    async def _estimate_batch(self, teams: Sequence[Any], boss_element: str) -> tuple[EngineTeamEstimate, ...]:
+        semaphore = self._semaphore()
+
+        async def limited(team: Any) -> EngineTeamEstimate:
+            # 信号量必须持续到进程树彻底清理确认成功后才释放；清理失败时由残留句柄持有槽位。
+            await semaphore.acquire()
+            slot_claim = [False]
+            try:
+                return await self._run_team_subprocess(
+                    team, boss_element, _semaphore=semaphore, _slot_claim=slot_claim,
+                )
+            finally:
+                if not slot_claim[0]:
+                    semaphore.release()
+
+        if not teams:
+            return ()
+        async with asyncio.timeout(self.batch_timeout), asyncio.TaskGroup() as group:
+            tasks = [group.create_task(limited(team)) for team in teams]
+        return tuple(task.result() for task in tasks)
 
     async def estimate(self, teams: Sequence[Any], *, boss_element: str = "") -> EngineEstimate:
         """逐队估算；任一步失败都明确记录，不把未知或自报版本当成可信固定基线。"""
@@ -920,173 +818,19 @@ class SoloRaidDamageEngine:
         if not self.available:
             return EngineEstimate(False, reason=self.reason())
 
-        has_git, git_commit, git_dirty, git_err = await asyncio.to_thread(
-            _inspect_git_repo, self.engine_path
+        git_state = await asyncio.to_thread(_inspect_git_repo, self.engine_path)
+        git = GitEvidence(*git_state)
+        denied = git.preflight(
+            require_git=self.require_git, allow_unverified=self.allow_unverified, mapping_commit=self.mapping_commit,
         )
-        if self.require_git and not has_git:
-            return EngineEstimate(
-                False,
-                version_trust=VERSION_TRUST_UNVERIFIED,
-                reason="外部 nikke-calc 缺少独立 Git 仓库，无法核验固定基线版本。",
-            )
-        if has_git:
-            if git_err:
-                return EngineEstimate(
-                    False,
-                    commit=git_commit,
-                    dirty=git_dirty,
-                    version_trust=VERSION_TRUST_UNVERIFIED,
-                    reason=git_err,
-                )
-            mapping_mismatch = bool(self.mapping_commit and git_commit != self.mapping_commit)
-            if not self.allow_unverified and (
-                git_commit != PINNED_COMMIT or git_dirty is not False or mapping_mismatch
-            ):
-                extra = (
-                    f"，名称映射声明={self.mapping_commit[:10]}"
-                    if mapping_mismatch
-                    else ""
-                )
-                return EngineEstimate(
-                    False,
-                    commit=git_commit,
-                    dirty=git_dirty,
-                    version_trust=VERSION_TRUST_MISMATCH_OR_DIRTY,
-                    reason=(
-                        f"外部 nikke-calc 版本校验失败（commit={git_commit[:10] or '未知'}, "
-                        f"dirty={git_dirty}，要求 {PINNED_COMMIT[:10]} 且工作区干净{extra}）。"
-                    ),
-                )
-
-        semaphore = self._semaphore()
-
-        async def limited(team: Any) -> EngineTeamEstimate:
-            # 信号量必须持续到进程树彻底清理确认成功后才释放；清理失败时由 leaked handle 持有槽位。
-            await semaphore.acquire()
-            slot_claim = [False]
-            try:
-                return await self._run_team_subprocess(
-                    team, boss_element, _semaphore=semaphore, _slot_claim=slot_claim
-                )
-            finally:
-                if not slot_claim[0]:
-                    semaphore.release()
-
-        if not teams:
-            results: tuple[EngineTeamEstimate, ...] = ()
-        else:
-            batch_tasks: list[asyncio.Task[EngineTeamEstimate]] = []
-            try:
-                async with asyncio.timeout(self.batch_timeout):
-                    async with asyncio.TaskGroup() as tg:
-                        batch_tasks = [tg.create_task(limited(team)) for team in teams]
-                results = tuple(task.result() for task in batch_tasks)
-            except TimeoutError:
-                failures = tuple(
-                    f for f in self._cleanup_failures if f
-                )
-                return EngineEstimate(
-                    False,
-                    commit=git_commit if has_git else "",
-                    dirty=git_dirty if has_git else None,
-                    version_trust=(
-                        VERSION_TRUST_MISMATCH_OR_DIRTY
-                        if has_git and (git_commit != PINNED_COMMIT or git_dirty is not False)
-                        else VERSION_TRUST_UNVERIFIED
-                    ),
-                    cleanup_failures=failures,
-                    reason=(
-                        "外部 nikke-calc 批次计算超时，已中止本轮估算。"
-                        + (f"（清理告警：{'；'.join(failures)}）" if failures else "")
-                    ),
-                )
-
-        successes = [item for item in results if item.damage is not None and not item.cleanup_error]
-        team_cleanup_failures = tuple(item.cleanup_error for item in results if item.cleanup_error)
-
-        if has_git:
-            commit = git_commit
-            dirty = git_dirty
-            reported_commits = {item.commit for item in successes if item.commit}
-            reported_mismatch = bool(reported_commits and reported_commits != {git_commit})
-            mapping_mismatch = bool(self.mapping_commit and git_commit != self.mapping_commit)
-            if git_commit == PINNED_COMMIT and git_dirty is False and not reported_mismatch and not mapping_mismatch:
-                version_trust = VERSION_TRUST_GIT_PINNED
-            else:
-                version_trust = VERSION_TRUST_MISMATCH_OR_DIRTY
-        else:
-            commits = {item.commit for item in results if item.commit}
-            commit = next(iter(commits)) if len(commits) == 1 else ""
-            dirty_values = [item.dirty for item in results if item.dirty is not None]
-            if any(value is True for value in dirty_values):
-                dirty = True
-            elif len(results) > 0 and len(dirty_values) == len(results) and all(v is False for v in dirty_values):
-                dirty = False
-            else:
-                dirty = None
-            if not commit:
-                version_trust = VERSION_TRUST_UNVERIFIED
-            elif dirty is True or (self.mapping_commit and commit != self.mapping_commit) or commit != PINNED_COMMIT:
-                version_trust = VERSION_TRUST_MISMATCH_OR_DIRTY
-            elif dirty is False:
-                version_trust = VERSION_TRUST_SELF_REPORTED
-            else:
-                version_trust = VERSION_TRUST_UNVERIFIED
-
-        if version_trust == VERSION_TRUST_GIT_PINNED:
-            label = f"nikke-calc {commit[:10]}（{LICENSE}，Git 核验固定基线）"
-            version_note = ""
-        elif version_trust == VERSION_TRUST_SELF_REPORTED:
-            label = f"nikke-calc {commit[:10]}（{LICENSE}，引擎自报·未核验仓库）"
-            version_note = "（缺少独立 Git 核验，仅为引擎自报版本，不适合可信基线对比）"
-        elif version_trust == VERSION_TRUST_MISMATCH_OR_DIRTY:
-            label = f"nikke-calc {commit[:10] if commit else '未知'}（{LICENSE}，版本不一致或工作区存在修改）"
-            version_note = "（版本与固定基线不一致或存在未提交改动，结果不适合可信基线对比）"
-        else:
-            label = f"nikke-calc 未核验版本（{LICENSE}，非可信固定基线）"
-            version_note = "（未完成版本核验，结果不适合可信基线对比）"
-
-        total = (
-            sum(item.damage for item in successes if item.damage is not None)
-            if len(successes) == len(results) and results
-            else None
-        )
-        errors = [f"第 {item.index} 队：{item.error}" for item in results if item.error]
-        pinned = f"{ENGINE_REPO}@{PINNED_COMMIT}"
-        actual = f"{ENGINE_REPO}@{commit}" if commit else f"{ENGINE_REPO}@unverified"
-        note = (
-            f"由外部 {actual}（{LICENSE}）{version_note}计算；"
-            f"使用引擎默认敌人与已知赛季属性（基准 {pinned}），未提供官方防御/HP 精确参数，因此不是官方伤害数值。"
-        )
-        if errors:
-            note += " 部分队伍无法估伤：" + "；".join(errors)
-        return EngineEstimate(
-            True,
-            teams=results,
-            total=total,
-            commit=commit,
-            dirty=dirty,
-            label=label,
-            note=note,
-            version_trust=version_trust,
-            cleanup_failures=team_cleanup_failures,
-        )
-
-
-def _engine_error(text: str) -> str:
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    try:
-        payload = json.loads(lines[-1])
-    except ValueError:
-        return ""
-    if not isinstance(payload, Mapping):
-        return ""
-    error = payload.get("error")
-    if isinstance(error, Mapping):
-        return str(error.get("message") or error.get("type") or "")
-    return ""
+        if denied is not None:
+            return denied
+        try:
+            results = await self._estimate_batch(teams, boss_element)
+        except TimeoutError:
+            failures = tuple(message for message in self._cleanup_failures if message)
+            return batch_timeout_result(git, failures)
+        return assemble_estimate(git, results, mapping_commit=self.mapping_commit)
 
 
 __all__ = [

@@ -6,11 +6,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from .draft import BURST_ORDER, BURST_STAGES, draft_teams
 from .seasons import Boss, Season
 
 TEAM_COUNT = 5
 TEAM_SIZE = 5
-BURST_ORDER = {"Step1": 1, "Step2": 2, "Step3": 3, "AllStep": 0}
 BURST_LABELS = {"Step1": "B1", "Step2": "B2", "Step3": "B3", "AllStep": "全阶"}
 _ELEMENT_ALIASES = {
     "fire": "fire", "燃烧": "fire", "火": "fire", "灼热": "fire",
@@ -165,7 +165,7 @@ def _stage_set(members: Sequence[Member]) -> set[str]:
 def check_burst_chain(members: Sequence[Member]) -> tuple[bool, tuple[str, ...]]:
     """爆裂链需要同时具备 B1/B2/B3；缺失定位逐项说明。"""
     stages = _stage_set(members)
-    missing = [BURST_LABELS[stage] for stage in ("Step1", "Step2", "Step3") if stage not in stages]
+    missing = [BURST_LABELS[stage] for stage in BURST_STAGES if stage not in stages]
     if not members:
         return False, ("队伍为空",)
     return (not missing, tuple(f"缺少 {label}" for label in missing))
@@ -195,65 +195,19 @@ def build_five_teams(
         if not isinstance(member, Member):
             raise SoloRaidError("成员必须是 Member")
         unique.setdefault(member.name_code, member)
-    pool = sorted(unique.values(), key=lambda item: (BURST_ORDER.get(item.burst, 9), item.name_code))
     weakness = _boss_weakness_element(season)
 
     def elemental_priority(member: Member) -> int:
         return 0 if weakness and _canonical_element(member.element) == weakness else 1
 
-    buckets: dict[str, list[Member]] = {"Step1": [], "Step2": [], "Step3": [], "AllStep": []}
-    for member in pool:
-        buckets.setdefault(member.burst, []).append(member)
-    for key in buckets:
-        buckets[key].sort(key=lambda item: (elemental_priority(item), item.name_code))
-
-    used: set[str] = set()
-
-    def take(stage: str) -> Member | None:
-        for candidate in buckets.get(stage, []):
-            if candidate.name_code not in used:
-                used.add(candidate.name_code)
-                return candidate
-        return None
-
+    drafts, unused = draft_teams(
+        unique.values(), count=TEAM_COUNT, size=TEAM_SIZE, weakness_rank=elemental_priority,
+    )
     teams: list[Team] = []
     issues: list[str] = []
-    # 先为五队各保留 B1/B2/B3，避免元素优先的补位提前吃掉后续队伍必需定位。
-    reserved_members: list[list[Member]] = []
-    reserved_issues: list[list[str]] = []
-    for index in range(1, TEAM_COUNT + 1):
-        members_team: list[Member] = []
-        team_issues: list[str] = []
-        for stage, label in (("Step1", "B1"), ("Step2", "B2"), ("Step3", "B3")):
-            picked = take(stage)
-            if picked is None:
-                # 全阶角色可作为缺口的候选补充。
-                picked = take("AllStep")
-            if picked is None:
-                team_issues.append(f"缺少 {label} 定位")
-            else:
-                members_team.append(picked)
-        reserved_members.append(members_team)
-        reserved_issues.append(team_issues)
-
-    role_priority = {"Step3": 0, "AllStep": 1, "Step2": 2, "Step1": 3}
-    for index, members_team in enumerate(reserved_members, 1):
-        team_issues = list(reserved_issues[index - 1])
-        remaining = sorted(
-            (member for member in pool if member.name_code not in used),
-            key=lambda item: (
-                role_priority.get(item.burst, 4),
-                elemental_priority(item),
-                item.name_code,
-            ),
-        )
-        for member in remaining:
-            if len(members_team) >= TEAM_SIZE:
-                break
-            if member.name_code in used:
-                continue
-            used.add(member.name_code)
-            members_team.append(member)
+    for index, draft in enumerate(drafts, 1):
+        members_team = draft.members
+        team_issues = [f"缺少 {BURST_LABELS[stage]} 定位" for stage in draft.missing_stages]
         chain_ok, chain_issues = check_burst_chain(members_team)
         if chain_issues:
             team_issues.extend(chain_issues)
@@ -297,7 +251,6 @@ def build_five_teams(
     else:
         total = None
 
-    unused = tuple(member for member in pool if member.name_code not in used)
     return FiveTeamPlan(
         season_id=season.season_id if season else "",
         season_name=season.name if season else "未选择赛季",
