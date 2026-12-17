@@ -17,31 +17,11 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
 from ._version import PLUGIN_VERSION
-from .adapters.astrbot.collections import AstrBotAdapterCollection, PluginCommandHandlers
-from .adapters.astrbot.compatibility import require_supported_astrbot_version
-from .adapters.astrbot.command_adapter import AstrBotCommandAdapter
-from .adapters.astrbot.command_presentation import AstrBotCommandPresentation
+from .adapters.astrbot.assembly import build_astrbot_assembly
 from .adapters.astrbot.command_parser import HASH_PREFIX_PATTERN, parse_nikke_message
 from .adapters.astrbot.command_runtime import NikkeCommandRuntime, normalize_nikke_prefix
-from .adapters.astrbot.runtime import AstrBotRuntimeAdapter
-from .adapters.astrbot.voice_adapter import AstrBotVoiceAdapter
+from .adapters.astrbot.compatibility import require_supported_astrbot_version
 from .core.assets.portrait_state import describe_character
-from .application.commands.account import AccountCommandHandler
-from .application.commands.arena import ArenaCommandHandler
-from .application.commands.announcement import AnnouncementCommandHandler
-from .application.commands.campaign import CampaignCommandHandler
-from .application.commands.character import CharacterCommandHandler
-from .application.commands.cdk import CdkCommandHandler
-from .application.commands.calendar import CalendarCommandHandler
-from .application.commands.daily import DailyCommandHandler
-from .application.commands.community_automation import CommunityAutomationHandler
-from .application.commands.guide import GuideCommandHandler
-from .application.commands.portal import PortalCommandHandler
-from .application.commands.profile import ProfileCommandHandler
-from .application.commands.raid import RaidCommandHandler
-from .application.commands.tarot import TarotCommandHandler
-from .application.commands.toolbox import build_toolbox_handlers
-from .application.commands.tower import TowerCommandHandler
 from .core.config import normalize_runtime_config
 from .core.container import create_container
 
@@ -71,153 +51,21 @@ class NikkePlugin(Star):
         ).rstrip("/")
         self.web_host = str(self.config.get("web_host", "0.0.0.0"))
         self.web_port = int(self.config.get("web_port", 6210))
-        self.adapters = AstrBotAdapterCollection(
-            command=AstrBotCommandAdapter(),
-            voice=AstrBotVoiceAdapter(self.services.voice_application),
-        )
-        self.presentation = AstrBotCommandPresentation(
-            services=self.services,
+        assembly = build_astrbot_assembly(
+            services=self.services, context=context, config=self.config,
+            plugin_dir=self.plugin_dir, data_dir=self.data_dir, web_host=self.web_host,
+            web_port=self.web_port, public_base_url=self.public_base_url,
             html_render=lambda: getattr(self, "html_render", None),
-            context=context,
-        )
-        community_handler = CommunityAutomationHandler(
-            tasks=self.services.community_tasks, renewal=self.services.session_renewal,
-            store=self.services.store, config=self.config, send_notice=self.presentation.send_daily_notice)
-        daily_handler = DailyCommandHandler(
-            account_reader=self.services.store,
-            store=self.services.store,
-            runner=self.services.daily_runner,
-            client=self.services.client,
-            config=self.config,
-            format_summary=self.presentation.format_daily_summary,
-            send_summary=self.presentation.send_summary,
-            send_notice=self.presentation.send_daily_notice,
-            extra_automation=community_handler,
-        )
-        self.runtime = AstrBotRuntimeAdapter(
-            coordinator=self.services.runtime_coordinator,
-            services=self.services,
-            context=context,
-            plugin_dir=self.plugin_dir,
-            data_dir=self.data_dir,
-            config=self.config,
-            web_host=self.web_host,
-            web_port=self.web_port,
-            run_daily=daily_handler.run_all_daily,
-            send_summary=daily_handler.send_automatic_summary,
+            directory_provider=lambda: self._directory,
             on_directory_loaded=self._apply_directory,
-        )
-        def _invalidate_cookie(actor_id: str) -> None:
-            self.services.store.mark_cookie_invalid(actor_id)
-            self.services.client.invalidate_cache(actor_id)
-
-        def _on_unbind(actor_id: str) -> None:
-            self.services.client.invalidate_cache(actor_id)
-            if self.services.toolbox is not None:
-                self.services.toolbox.growth.clear(actor_id)
-                self.services.toolbox.roster_growth.clear(actor_id)
-                self.services.toolbox.manual_profiles.clear(actor_id)
-
-        growth_gen = (
-            self.services.toolbox.growth_generation
-            if self.services.toolbox is not None
-            else None
-        )
-
-        self.handlers = PluginCommandHandlers(
-            account=AccountCommandHandler(
-                application=self.services.account_application,
-                public_base_url=self.public_base_url,
-                allow_group_bind=bool(self.config.get("allow_group_bind", False)),
-                runtime_health=lambda: self.runtime.health_details(
-                    len(self._directory)
-                ),
-                asset_diagnostics=lambda value: describe_character(self.services.asset_manager,self._directory,value),
-                render_manual_summary=daily_handler.render_manual_summary,
-                on_unbind=_on_unbind,
-                session_handler=community_handler.handle_renewal,
-            ),
-            announcement=AnnouncementCommandHandler(
-                application=self.services.announcement_application,
-                push_enabled=lambda: bool(
-                    self.config.get("enable_announcement_push", False)
-                ),
-            ),
-            cdk=CdkCommandHandler(
-                account_reader=self.services.store,
-                store=self.services.store,
-                client=self.services.client,
-                service=self.services.cdk_service,
-                config=self.config,
-            ),
-            calendar=CalendarCommandHandler(
-                application=self.services.calendar_application,
-                payload_builder=self.presentation.calendar_payload_builder,
-                render=lambda payload: self.presentation.try_t2i(
-                    "calendar_schedule", payload
-                ),
-                start_background_refresh=self.runtime.request_calendar_refresh,
-                start_feedback=self.runtime.start_delayed_feedback,
-            ),
-            campaign=CampaignCommandHandler(
-                application=self.services.campaign_application,
-                present=self.presentation.render_campaign_record,
-                invalidate_cookie=_invalidate_cookie,
-                start_feedback=self.runtime.start_delayed_feedback,
-            ),
-            character=CharacterCommandHandler(
-                application=self.services.character_application,
-                directory=lambda: tuple(self._directory),
-                render_roster=self.presentation.render_roster,
-                render_card=self.presentation.render_character_card,
-                invalidate_cookie=_invalidate_cookie,
-                start_feedback=self.runtime.start_delayed_feedback,
-                record_roster=(
-                    self.services.toolbox.record_roster
-                    if self.services.toolbox is not None
-                    else None
-                ),
-                growth_generation=growth_gen,
-            ),
-            daily=daily_handler,
-            guide=GuideCommandHandler(self.services.guide_application),
-            profile=ProfileCommandHandler(
-                account_reader=self.services.store,
-                application=self.services.profile_application,
-                present=self.presentation.render_profile,
-                invalidate_cookie=_invalidate_cookie,
-                start_feedback=self.runtime.start_delayed_feedback,
-                record_history=(
-                    self.services.toolbox.record_growth
-                    if self.services.toolbox is not None
-                    else None
-                ),
-                growth_generation=growth_gen,
-            ),
-            raid=RaidCommandHandler(
-                application=self.services.raid_application,
-                render_overview=self.presentation.render_raid_overview,
-                render_ranking=self.presentation.render_raid_ranking,
-                invalidate_cookie=_invalidate_cookie,
-                start_feedback=self.runtime.start_delayed_feedback,
-            ),
-            tarot=TarotCommandHandler(self.services.tarot),
-            tower=TowerCommandHandler(self.services.tower_application),
-            **build_toolbox_handlers(
-                self.services.toolbox,
-                render_grid=self.presentation.render_favorite_grid,
-                render_solo=self.presentation.render_solo_raid,
-            ),
-            arena=ArenaCommandHandler(
-                self.services.arena_application, enabled=True, web_routes=self.services.arena_web,
-                render=self.presentation.try_t2i,
-            ) if self.services.arena_application is not None else None,
-            portal=PortalCommandHandler(
-                portal_links=self.services.portal,
-                public_base_url=self.public_base_url,
-                allow_group_workspace=bool(self.config.get("allow_group_bind", False)),
+            asset_diagnostics=lambda value: describe_character(
+                self.services.asset_manager, self._directory, value
             ),
         )
+        self.adapters = assembly.adapters
+        self.presentation = assembly.presentation
+        self.runtime = assembly.runtime
+        self.handlers = assembly.handlers
         self._command_runtime = NikkeCommandRuntime(
             adapters=self.adapters,
             handlers=self.handlers,

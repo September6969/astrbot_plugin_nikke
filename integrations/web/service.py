@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -27,7 +28,7 @@ from ...features.account.status import (
 from .bind_template import render_bind_page
 from .ports import BindingSessionStore
 from ..blablalink.client import BlaBlaClient, BlaBlaError
-from ...core.privacy import sanitize_log_text
+from ...core.privacy import safe_exception_message, sanitize_log_text
 
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
@@ -115,6 +116,9 @@ class BindingWebService:
         self.extension_zip = extension_zip
         self.api_key = api_key
         self.runner: web.AppRunner | None = None
+        self._listener_lock = asyncio.Lock()
+        self._stop_generation = 0
+        self._runner_generation: int | None = None
         self._requests: dict[tuple[str, str], deque[float]] = defaultdict(deque)
         self._last_rate_prune = 0.0
         self._route_installers = []
@@ -198,15 +202,48 @@ class BindingWebService:
             installer(app)
         return app
 
+    @property
+    def listening(self) -> bool:
+        """只有真实绑定端口且尚未开始关闭的站点才算就绪。"""
+        runner = self.runner
+        return bool(
+            runner and self._runner_generation == self._stop_generation and runner.addresses
+        )
+
     async def start(self, host: str, port: int) -> None:
-        self.runner = web.AppRunner(self.app(), access_log=None)
-        await self.runner.setup()
-        await web.TCPSite(self.runner, host, port).start()
+        """串行建立监听，成功前不把局部 runner 公布给调用者。"""
+        generation = self._stop_generation
+        async with self._listener_lock:
+            if generation != self._stop_generation:
+                raise RuntimeError("绑定服务启动已被更晚的停止请求取消")
+            if self.runner is not None:
+                if self._runner_generation == generation:
+                    return
+                raise RuntimeError("绑定服务上一次监听尚未关闭")
+
+            runner = web.AppRunner(self.app(), access_log=None)
+            try:
+                await runner.setup()
+                await web.TCPSite(runner, host, port).start()
+                if generation != self._stop_generation:
+                    raise RuntimeError("绑定服务启动已被更晚的停止请求取消")
+            except (Exception, asyncio.CancelledError):
+                try:
+                    await runner.cleanup()
+                except Exception as cleanup_error:
+                    _LOGGER.warning("[NIKKE] 未发布的绑定服务清理失败：%s", safe_exception_message(cleanup_error))
+                raise
+            self.runner = runner
+            self._runner_generation = generation
 
     async def stop(self) -> None:
-        if self.runner:
-            await self.runner.cleanup()
-            self.runner = None
+        # 先撤销开始/排队中的旧版本，再等待锁；它们不能在停止请求后公布监听。
+        self._stop_generation += 1
+        async with self._listener_lock:
+            if self.runner is not None:
+                await self.runner.cleanup()
+                self.runner = None
+                self._runner_generation = None
 
     async def options(self, _: web.Request) -> web.Response:
         return web.Response(status=204)
