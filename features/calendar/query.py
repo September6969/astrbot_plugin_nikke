@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime, timezone
 from dataclasses import replace
 from typing import Any
 
 from .models import CalendarActivity, _aware_utc
 from .content_quality import sort_operations_display_events, include_calendar_event, calendar_display_title
-from .canonical_models import CanonicalEvent, QueryContext, SourceHealth, compute_health_badge
+from .canonical_models import CanonicalEvent, QueryContext, QuerySnapshotState, SourceHealth, compute_health_badge
 from .time_rules import CalendarTimeRules
 
 CAT_LABELS = {
@@ -70,13 +71,26 @@ class CalendarScheduleQueries:
         return QueryContext(
             now=current,
             snapshot_version=service._snapshot_version,
-            events=tuple(replace(event, title=calendar_display_title(event.title))
-                         for event in service._events.values() if include_calendar_event(event)),
+            events=tuple(
+                replace(
+                    event, title=calendar_display_title(event.title),
+                    field_evidence=deepcopy(event.field_evidence), metadata=deepcopy(event.metadata),
+                )
+                for event in service._events.values()
+                if include_calendar_event(event)
+            ),
             source_health={name: SourceHealth.from_dict(health.to_dict()) for name, health in service._source_health.items()},
             freshness=service.freshness,
             coverage=service.coverage,
             health_display=compute_health_badge(service.freshness, service.coverage),
             source_display=source_display,
+            snapshot_state=QuerySnapshotState(
+                has_snapshot=service.has_snapshot(),
+                activity_count=service.activity_count(),
+                last_updated_at=service.last_updated_at,
+                content_updated_at=service.content_updated_at,
+                sync_warning=service.last_sync_error,
+            ),
         )
 
     @staticmethod
@@ -137,20 +151,23 @@ class CalendarScheduleQueries:
     ) -> str:
         """基于同一 QueryContext 输出文本回退。"""
         ctx = context or service.freeze_query_context(now)
-        if not service._has_snapshot:
+        state = getattr(ctx, "snapshot_state", None)
+        has_snapshot = state.has_snapshot if state is not None else service.has_snapshot()
+        if not has_snapshot:
             if fallback_error:
                 return f"暂时无法获取官方日程：{fallback_error}。当前没有可用缓存，请稍后重试。"
             return "功能尚未就绪，正在同步官方日程，请稍候。"
 
         lines: list[str] = [f"【NIKKE 近期日程 · 未来 {days} 天】"]
-        if service.content_updated_at:
+        content_updated_at = state.content_updated_at if state is not None else service.content_updated_at
+        if content_updated_at:
             try:
-                updated_dt = service.content_updated_at.astimezone(CST)
+                updated_dt = content_updated_at.astimezone(CST)
                 lines.append(f"（{ctx.health_display} · 数据源: {ctx.source_display} · 更新: {updated_dt.strftime('%m-%d %H:%M')}）")
             except Exception:
                 pass
 
-        error_to_show = fallback_error or service.last_sync_error
+        error_to_show = fallback_error or (state.sync_warning if state is not None else service.last_sync_error)
         if error_to_show:
             lines.append(f"⚠️ 日程数据同步失败：{error_to_show}，以下为本地缓存。")
 

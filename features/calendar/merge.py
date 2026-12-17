@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .models import CalendarActivity, _aware_utc
 from .snapshot_state import revision
@@ -17,6 +18,8 @@ from .canonical_models import (
     CanonicalEvent,
     Coverage,
     Freshness,
+    ManualOverride,
+    SourceHealth,
     SourceRole,
     TimePrecision,
 )
@@ -53,17 +56,32 @@ class _ActivitiesDict(dict):
             self._service._base_events.clear()
 
 
+@dataclass(frozen=True, slots=True)
+class CalendarProjection:
+    base_events: dict[str, CanonicalEvent]
+    events: dict[str, CanonicalEvent]
+    activities: dict[str, CalendarActivity]
+    quality: dict[str, int]
+
+
 class CalendarMergePolicy:
+
+    @staticmethod
+    def _to_activities(events: Mapping[str, CanonicalEvent]) -> dict[str, CalendarActivity]:
+        activities = {}
+        for eid, event in events.items():
+            # 旧缓存没有展示相关性时补算，绝不删除旧事件。
+            apply_display_relevance(event)
+            activities[eid] = event.to_calendar_activity()
+        return activities
 
     @staticmethod
     def _sync_internal_stores(service, events: dict[str, CanonicalEvent]) -> None:
         """同步内部有效事件与 CalendarActivity。"""
-        dict.clear(service._activities)
+        activities = CalendarMergePolicy._to_activities(events)
         service._events = dict(events)
-        for eid, ev in service._events.items():
-            # 旧缓存没有 display_relevance 时在载入/同步阶段补算，绝不删除旧事件。
-            apply_display_relevance(ev)
-            dict.__setitem__(service._activities, eid, ev.to_calendar_activity())
+        dict.clear(service._activities)
+        dict.update(service._activities, activities)
 
     @staticmethod
     def _compute_batch_hash(service, events: Sequence[CanonicalEvent]) -> str:
@@ -85,10 +103,19 @@ class CalendarMergePolicy:
             effective = service._apply_manual_overrides(service._base_events)
             service._sync_internal_stores(effective)
             service._has_snapshot = bool(effective)
+            service.snapshot_state.activate(service)
+            service._snapshot_version = service.snapshot_state.display_version
             service._update_health_state()
 
     @staticmethod
     def _apply_manual_overrides(service, base_events: dict[str, CanonicalEvent]) -> dict[str, CanonicalEvent]:
+        return CalendarMergePolicy.apply_overrides(base_events, service._manual_overrides)
+
+    @staticmethod
+    def apply_overrides(
+        base_events: Mapping[str, CanonicalEvent],
+        overrides: Sequence[ManualOverride],
+    ) -> dict[str, CanonicalEvent]:
         """应用手动覆盖层：Base Evidence -> Base Resolved -> Manual Override -> Effective Event。
 
         删除 Override 自动恢复 Base 真实值。
@@ -99,7 +126,7 @@ class CalendarMergePolicy:
             data = ev.to_dict()
             effective[eid] = CanonicalEvent.from_dict(data)
 
-        for override in service._manual_overrides:
+        for override in overrides:
             if override.is_expired(now):
                 continue
             target_ev = effective.get(override.event_id)
@@ -124,6 +151,29 @@ class CalendarMergePolicy:
 
     @staticmethod
     def _merge_datasets(service) -> dict[str, CanonicalEvent]:
+        base, quality = CalendarMergePolicy.merge_sources(service._source_datasets, service._events)
+        effective = CalendarMergePolicy.apply_overrides(base, service._manual_overrides)
+        service.quality_diagnostics.update(quality)
+        service._base_events = base
+        return effective
+
+    @classmethod
+    def prepare_projection(
+        cls,
+        datasets: Mapping[str, Sequence[CanonicalEvent]],
+        previous: Mapping[str, CanonicalEvent],
+        overrides: Sequence[ManualOverride],
+    ) -> CalendarProjection:
+        """在发布之前完成合并、覆盖和旧版活动投影，不修改在线状态。"""
+        base, quality = cls.merge_sources(datasets, previous)
+        effective = cls.apply_overrides(base, overrides)
+        return CalendarProjection(base, effective, cls._to_activities(effective), quality)
+
+    @staticmethod
+    def merge_sources(
+        datasets: Mapping[str, Sequence[CanonicalEvent]],
+        previous: Mapping[str, CanonicalEvent],
+    ) -> tuple[dict[str, CanonicalEvent], dict[str, int]]:
         """将各源独立的 LKG 数据集按事件 ID 单遍聚合。
 
         生产只装配 BlaBlaLink 单一远程源（ID 在源内唯一），因此不再做跨源模糊
@@ -132,7 +182,7 @@ class CalendarMergePolicy:
         的来源覆盖先写入的来源，需要时应另行设计合并策略。
         """
         merged_list: list[CanonicalEvent] = []
-        for src, events in sorted(service._source_datasets.items()):
+        for _, events in sorted(datasets.items()):
             # 聚合的版本和展示诊断不得回写到来源 LKG。
             merged_list.extend(
                 CanonicalEvent.from_dict(event.to_dict())
@@ -141,7 +191,7 @@ class CalendarMergePolicy:
 
         base_dict: dict[str, CanonicalEvent] = {}
         for ev in merged_list:
-            old = service._events.get(ev.id)
+            old = previous.get(ev.id)
             if old is not None:
                 v = old.version if ev.fingerprint == old.fingerprint else old.version + 1
             else:
@@ -150,70 +200,86 @@ class CalendarMergePolicy:
             apply_display_relevance(ev)
             base_dict[ev.id] = ev
 
-        service.quality_diagnostics["canonical_total"] = len(base_dict)
         relevance_counts = {DisplayTier.CORE: 0, DisplayTier.SUPPORTING: 0, DisplayTier.META: 0}
         for event in base_dict.values():
             relevance_counts[get_display_relevance(event).tier] += 1
-        service.quality_diagnostics["relevance_core"] = relevance_counts[DisplayTier.CORE]
-        service.quality_diagnostics["relevance_supporting"] = relevance_counts[DisplayTier.SUPPORTING]
-        service.quality_diagnostics["relevance_meta"] = relevance_counts[DisplayTier.META]
-        # 本阶段不丢弃 META；selected 表示进入 feed，deprioritized 表示排在核心内容之后。
-        service.quality_diagnostics["display_selected"] = len(base_dict)
-        service.quality_diagnostics["display_deprioritized"] = relevance_counts[DisplayTier.META]
-        service._base_events = base_dict
-        return service._apply_manual_overrides(base_dict)
+        return base_dict, {
+            "canonical_total": len(base_dict),
+            "relevance_core": relevance_counts[DisplayTier.CORE],
+            "relevance_supporting": relevance_counts[DisplayTier.SUPPORTING],
+            "relevance_meta": relevance_counts[DisplayTier.META],
+            # 不丢弃 META；仅把其排序放在核心内容之后。
+            "display_selected": len(base_dict),
+            "display_deprioritized": relevance_counts[DisplayTier.META],
+        }
 
     @staticmethod
     def _update_health_state(service) -> None:
-        """评估 Freshness 和 Coverage 两轴。"""
+        service.freshness, service.coverage = CalendarMergePolicy.evaluate_health(
+            service.adapters, service._events, service._source_datasets,
+            service._source_health, service.last_success_at, service.ttl_seconds,
+        )
+
+    @staticmethod
+    def evaluate_health(
+        adapters: Sequence[Any],
+        events: Mapping[str, CanonicalEvent],
+        datasets: Mapping[str, Sequence[CanonicalEvent]],
+        source_health: Mapping[str, SourceHealth],
+        last_success_at: datetime | None,
+        ttl_seconds: float,
+    ) -> tuple[str, str]:
+        """评估 Freshness 与 Coverage，不在检查过程中修改任何状态。"""
         now = datetime.now(timezone.utc)
 
         # Coverage: 仅由 required_for_complete 来源决定
-        required_adapters = [ad for ad in service.adapters if getattr(ad, "required_for_complete", False)]
+        required_adapters = [ad for ad in adapters if getattr(ad, "required_for_complete", False)]
         if not required_adapters:
-            required_adapters = [ad for ad in service.adapters if getattr(ad, "source_role", None) != SourceRole.LOCAL_OVERRIDE]
+            required_adapters = [ad for ad in adapters if getattr(ad, "source_role", None) != SourceRole.LOCAL_OVERRIDE]
 
-        if not service._events and not service._source_datasets:
-            service.coverage = Coverage.UNAVAILABLE.value
+        if not events and not datasets:
+            coverage = Coverage.UNAVAILABLE.value
         else:
             has_required_failure = False
             for ad in required_adapters:
-                h = service._source_health.get(ad.source_name)
+                h = source_health.get(ad.source_name)
                 if h is None or h.consecutive_failures > 0 or h.completeness != "COMPLETE":
                     has_required_failure = True
                     break
 
             if has_required_failure:
-                has_usable_lkg = bool(service._events) or any(service._source_datasets.get(ad.source_name) for ad in required_adapters)
+                has_usable_lkg = bool(events) or any(datasets.get(ad.source_name) for ad in required_adapters)
                 if has_usable_lkg:
-                    service.coverage = Coverage.PARTIAL.value
+                    coverage = Coverage.PARTIAL.value
                 else:
-                    service.coverage = Coverage.UNAVAILABLE.value
+                    coverage = Coverage.UNAVAILABLE.value
             else:
                 # 若仅有 Manual 覆盖层而无任何主源/补充源/外部源数据，不得判定为 COMPLETE
-                non_manual_sources = [k for k in service._source_datasets.keys() if k not in ("manual", "override", "manual_override")]
-                if not non_manual_sources and not any(service._source_health.get(ad.source_name) and service._source_health[ad.source_name].last_success_at for ad in required_adapters):
-                    service.coverage = Coverage.PARTIAL.value
+                non_manual_sources = [k for k in datasets.keys() if k not in ("manual", "override", "manual_override")]
+                if not non_manual_sources and not any(source_health.get(ad.source_name) and source_health[ad.source_name].last_success_at for ad in required_adapters):
+                    coverage = Coverage.PARTIAL.value
                 else:
-                    service.coverage = Coverage.COMPLETE.value
+                    coverage = Coverage.COMPLETE.value
 
         # Freshness
-        if service.last_success_at is None:
-            service.freshness = Freshness.EXPIRED.value
+        if last_success_at is None:
+            freshness = Freshness.EXPIRED.value
         else:
-            delta = (now - service.last_success_at).total_seconds()
-            if delta <= service.ttl_seconds:
-                service.freshness = Freshness.FRESH.value
+            delta = (now - last_success_at).total_seconds()
+            if delta <= ttl_seconds:
+                freshness = Freshness.FRESH.value
             elif delta <= 72 * 3600:
-                service.freshness = Freshness.STALE.value
+                freshness = Freshness.STALE.value
             else:
-                service.freshness = Freshness.EXPIRED.value
+                freshness = Freshness.EXPIRED.value
 
         # 若所有可贡献新鲜度的主源均失败但存在本地快照，FRESH 降为 STALE；
         # 已 EXPIRED 的快照不得因“仍有本地数据”被反向提升为 STALE。
-        active_freshness_adapters = [ad for ad in service.adapters if getattr(ad, "contributes_to_freshness", True)]
-        if service.freshness == Freshness.FRESH.value and active_freshness_adapters and all(
-            service._source_health.get(ad.source_name) and service._source_health[ad.source_name].consecutive_failures > 0
+        active_freshness_adapters = [ad for ad in adapters if getattr(ad, "contributes_to_freshness", True)]
+        if freshness == Freshness.FRESH.value and active_freshness_adapters and all(
+            source_health.get(ad.source_name) and source_health[ad.source_name].consecutive_failures > 0
             for ad in active_freshness_adapters
-        ) and (service._events or service._source_datasets):
-            service.freshness = Freshness.STALE.value
+        ) and (events or datasets):
+            freshness = Freshness.STALE.value
+
+        return freshness, coverage

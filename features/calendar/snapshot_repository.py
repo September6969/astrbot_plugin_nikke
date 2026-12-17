@@ -57,13 +57,19 @@ class CalendarSnapshotRepository:
 
         if service.health_path.is_file():
             try:
-                hdata = json.loads(service.health_path.read_text(encoding="utf-8"))
-                service.last_success_at = _aware_utc(hdata["last_success_at"]) if hdata.get("last_success_at") else None
-                service.last_attempt_at = _aware_utc(hdata["last_attempt_at"]) if hdata.get("last_attempt_at") else None
-                raw_health = hdata.get("source_health", {})
-                service._source_health = {
-                    src: SourceHealth.from_dict(info) for src, info in raw_health.items() if isinstance(info, dict)
+                payload = json.loads(service.health_path.read_text(encoding="utf-8"))
+                if not isinstance(payload, dict) or not isinstance(payload.get("source_health", {}), dict):
+                    raise ValueError("日程来源健康记录格式无效")
+                success = _aware_utc(payload["last_success_at"]) if payload.get("last_success_at") else None
+                attempt = _aware_utc(payload["last_attempt_at"]) if payload.get("last_attempt_at") else None
+                health = {
+                    src: SourceHealth.from_dict(info)
+                    for src, info in payload.get("source_health", {}).items()
+                    if isinstance(info, dict)
                 }
+                hdata = payload
+                service.last_success_at, service.last_attempt_at = success, attempt
+                service._source_health = health
             except Exception as exc:
                 logger.warning("[NIKKE] 读取 schedule_health.json 失败: %s", safe_exception_message(exc))
 
@@ -108,6 +114,7 @@ class CalendarSnapshotRepository:
             service._update_health_state()
             state = service.snapshot_state
             state.activate(service)
+            service._snapshot_version = state.display_version
             generation = data.get("generation", "")
             if data.get("schema") == 5 and generation and generation == hdata.get("snapshot_generation"):
                 state.persisted_display_revision = data.get("display_revision", "")
@@ -126,6 +133,9 @@ class CalendarSnapshotRepository:
                 service.last_success_at = None
                 service.last_attempt_at = None
                 service._source_health = {}
+                # 不从另一代健康文件推断空快照已被上游确认。
+                service._has_snapshot = bool(effective)
+                state.activate(service)
                 service.last_sync_error = state.durability_error
                 service._update_health_state()
         else:

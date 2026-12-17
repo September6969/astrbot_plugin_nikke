@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import _aware_utc
-from astrbot_plugin_nikke.features.calendar.canonical_models import (
+from .canonical_models import (
     CanonicalEvent,
     FetchOutcome,
     ResponseMode,

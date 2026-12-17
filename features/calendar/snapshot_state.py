@@ -32,17 +32,30 @@ class SnapshotState:
     durability_error: str = ""
 
     def activate(self, service) -> None:
-        self.active_display_revision = service._compute_batch_hash(list(service._events.values()))
+        self.activate_revisions(
+            service._compute_batch_hash(list(service._events.values())),
+            service._source_datasets,
+            service._source_health,
+        )
+
+    def activate_revisions(self, display_revision, datasets, source_health) -> None:
+        """计算下一代快照的内容与来源修订，不必先把来源安装到服务。"""
+        self.active_display_revision = display_revision
         self.active_source_revision = revision({
             source: {
                 "events": sorted((event.to_dict() for event in events), key=lambda item: item["id"]),
-                "dataset_version": getattr(service._source_health.get(source), "dataset_version", 1),
+                "dataset_version": getattr(source_health.get(source), "dataset_version", 1),
             }
-            for source, events in service._source_datasets.items()
+            for source, events in datasets.items()
         })
         if (self.active_display_revision != self.persisted_display_revision
                 or self.active_source_revision != self.persisted_source_revision):
             self.dirty = True
+
+    @property
+    def display_version(self) -> str:
+        # 同一秒内多个刷新仍可区分；重启后同一内容得到相同版本。
+        return f"v{self.active_display_revision}" if self.active_display_revision else "v1"
 
     def acknowledge(self, generation: str) -> None:
         self.persisted_display_revision = self.active_display_revision

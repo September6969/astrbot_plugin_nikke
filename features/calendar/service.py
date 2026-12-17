@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from .application import CalendarApplication
-from astrbot_plugin_nikke.features.calendar.schedule_service import (
+from .schedule_service import (
     ScheduleService,
     CAT_LABELS,
     CST,
