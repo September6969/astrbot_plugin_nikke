@@ -6,7 +6,7 @@ from .common import text_units
 
 # 固定 1600×900 画布；与 campaign.html 的网格逐项同步。
 CAMPAIGN_CANVAS = {"width": 1600, "height": 900}
-# 名称列宽 = 1600 - 2×44（页边距）- 2×16（卡片内边距）- 156（头像）- 18 - 280（战力列）- 18。
+# 名称实际列宽 1016px；按 1008px 估算，预留边界与字形差异。
 NAME_COLUMN_PX = 1008
 NAME_FONT_PX = 42
 LONG_NAME_FONT_PX = 38

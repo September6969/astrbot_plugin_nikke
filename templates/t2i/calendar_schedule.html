@@ -148,6 +148,13 @@ html, body {
 .key-visual.is-portrait .poster-backdrop {
   display: none;
 }
+/* 同一横幅先显示带时间精度的截止或开始信息；完整活动仍在下方列表。 */
+.key-visual.has-focus { justify-content:flex-start; padding:20px 72px; }
+.key-visual.has-focus .poster-panel { left:60%; width:40%; }
+.schedule-focus { position:relative;z-index:2;width:62%;padding:24px 34px;min-width:0;border-left:6px solid #80c9e2;background:#111e2c;border-radius:0 16px 16px 0; }
+.focus-label { color:#a9d5e7;font-size:30px;font-weight:650;line-height:1.3; }
+.focus-value { display:block;margin:5px 0;color:#fff;font-size:62px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums; }
+.focus-name { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:#d3dfeb;font-size:40px;line-height:1.55; }
 .content-area {
   position: absolute;
   top: 530px;
@@ -281,8 +288,8 @@ html, body {
   right: 22px;
   bottom: 9px;
   color: #a9bad0;
-  font-size: 18px;
-  line-height: 20px;
+  font-size: 26px;
+  line-height: 28px;
 }
 .card-progress-fill {
   height: 100%;
@@ -312,7 +319,7 @@ html, body {
 .remaining-value {
   white-space: nowrap;
   color: #f5f8fc;
-  font-size: 38px;
+  font-size: 46px;
   font-weight: 800;
   line-height: 52px;
   font-variant-numeric: tabular-nums;
@@ -435,7 +442,7 @@ html, body {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  font-size: 24px;
+  font-size: 26px;
   line-height: 32px;
 }
 .health-label {
@@ -454,7 +461,7 @@ html, body {
   padding-bottom: 4px;
   flex: 0 0 auto;
   color: #d0dceb;
-  font-size: 24px;
+  font-size: 26px;
   text-align: right;
   white-space: nowrap;
 }
@@ -491,7 +498,21 @@ html, body {
   </header>
 
   {# --poster-image 由 main 继承，不再重复内联第二份 base64 宣传图。 #}
-  <section class="key-visual {% if not background_data_uri %}no-poster{% endif %} {% if is_portrait %}is-portrait{% else %}is-landscape{% endif %}">
+  {% set soonest = p_active|selectattr('is_next_ending')|first %}
+  {% set focus = (soonest or p_active|first or p_next|first) if available else none %}
+  <section class="key-visual {% if focus %}has-focus{% endif %} {% if not background_data_uri %}no-poster{% endif %} {% if is_portrait %}is-portrait{% else %}is-landscape{% endif %}">
+    {% if focus %}
+    <div class="schedule-focus">
+      <div class="focus-label">{{ '最近截止' if soonest else ('本页活动截止' if p_active else '本页活动开始') }} · 北京时间</div>
+      {% if p_active %}
+        <strong class="focus-value">{% if focus.end_precision == 'EXACT' and focus.end %}{{ focus.end }}{% elif focus.end_precision == 'DATE_ONLY' and focus.end %}{{ focus.end.split(' ')[0] }} · 仅日期{% else %}时间待确认{% endif %}</strong>
+      {% else %}
+        <strong class="focus-value">{{ focus.start_time_display if focus.start_precision in ('EXACT','DATE_ONLY') and focus.start_time_display else '时间待确认' }}{% if focus.start_precision == 'DATE_ONLY' %} · 仅日期{% endif %}</strong>
+      {% endif %}
+      {# 横幅只显示有省略标记的摘要，下方活动保留原题。 #}
+      <div class="focus-name">{{ (focus.title[:31] ~ '…') if focus.title|length > 32 else focus.title }}</div>
+    </div>
+    {% endif %}
     <div class="poster-backdrop" aria-hidden="true"></div>
     <div class="poster-panel">
       <div class="poster-art" aria-hidden="true"></div>

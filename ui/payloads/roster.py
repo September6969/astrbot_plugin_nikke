@@ -47,11 +47,12 @@ OPTION_SAFETY_PAD = 12
 OPTION_LINE_CAPACITY_UNITS = 46.0
 # 固定总表高度模型的全局安全余量，避免长名折行估计偏小时溢出。
 ROSTER_CANVAS_SAFETY = 16
-# 单行几何：min-height 100；内边距 12×2 + 边框 1×2；名称 24px×1.22 ≈ 30px/行。
+# 单行几何：min-height 100；内边距 12×2 + 边框 1×2；名称 39px×1.18 ≈ 47px/行，缩至 432px 后仍有 14px。
 ROW_MIN_HEIGHT = 100
 ROW_VERTICAL_CHROME = 26
 ROW_MARGIN_BOTTOM = 8
-NAME_LINE_HEIGHT = 30
+NAME_FONT_PX = 39
+NAME_LINE_HEIGHT = 47
 # 身份/头像注释：margin-top 5 + 26px 行高；字号 = 1200 宽画布的 --font-min（约 19.4px）。
 NOTE_MARGIN_TOP = 5
 NOTE_LINE_HEIGHT = 26
@@ -65,7 +66,7 @@ ROSTER_EMPTY_HEIGHT = 36 + 176 + 120 + FOOTER_HEIGHT + 28 + ROSTER_CANVAS_SAFETY
 
 def _roster_name_lines(name: str, show_code: bool) -> int:
     text = f"{name} #{'0000' if show_code else ''}" if show_code else name
-    return max(1, math.ceil(text_units(text) / 9))
+    return max(1, math.ceil(text_units(text) * NAME_FONT_PX / IDENTITY_COLUMN_PX))
 
 
 def _note_height(note: str) -> int:
