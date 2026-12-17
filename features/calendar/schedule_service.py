@@ -119,11 +119,28 @@ class ScheduleService:
             # 未装配来源（如已删除的 GameKee/官方公告）的旧快照不参与展示，
             # 也不以旧数据冒充已装配来源成功。
             configured = {adapter.source_name for adapter in self.adapters}
+            removed = (self._source_datasets.keys() | self._source_health.keys()) - configured
             self._source_datasets = {k: v for k, v in self._source_datasets.items() if k in configured}
             self._source_health = {k: v for k, v in self._source_health.items() if k in configured}
-            self._base_events = self._merge_datasets()
-            self._sync_internal_stores(self._base_events)
-            self._has_snapshot = bool(self._source_datasets)
+            self._sync_internal_stores(self._merge_datasets())
+            self._has_snapshot = bool(self._events) or any(
+                source != "manual" and source in self._source_health
+                and self._source_health[source].last_success_at is not None
+                for source in self._source_datasets
+            )
+            if removed:
+                confirmed = [health for name, health in self._source_health.items() if name in self._source_datasets]
+                self.last_success_at = max(
+                    (health.last_success_at for health in confirmed if health.last_success_at is not None),
+                    default=None,
+                )
+                self.last_attempt_at = max(
+                    (health.last_attempt_at for health in self._source_health.values() if health.last_attempt_at is not None),
+                    default=None,
+                )
+            self.snapshot_state.activate(self)
+            if self._has_snapshot:
+                self._snapshot_version = self.snapshot_state.display_version
             self._update_health_state()
 
     @property

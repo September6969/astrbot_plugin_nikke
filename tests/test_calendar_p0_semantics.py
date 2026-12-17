@@ -241,18 +241,23 @@ async def test_304_updates_last_success_not_content_time(tmp_path):
     """P0-9 & P0-18: 304 Not Modified 更新 last_success_at，但 content_updated_at 不变。"""
     service = ScheduleService(tmp_path)
     t0 = NOW - timedelta(days=2)
-    service.content_updated_at = t0
-    service.last_success_at = t0
-    service.last_attempt_at = t0
-
     class Mock304Adapter(BaseScheduleAdapter):
         @property
         def source_name(self) -> str:
             return "mock"
-        async def fetch_result(self) -> FetchResult:
-            return FetchResult(outcome=FetchOutcome.NOT_MODIFIED, source="mock")
+        outcome = FetchOutcome.SUCCESS_EMPTY
 
-    service.adapters = [Mock304Adapter()]
+        async def fetch_result(self) -> FetchResult:
+            return FetchResult(outcome=self.outcome, source="mock")
+
+    source = Mock304Adapter()
+    service.adapters = [source]
+    # 304 须有真实已确认快照可续用；完整的空集合也是有效快照。
+    assert (await service.refresh_schedule_data())[0]
+    service.content_updated_at = t0
+    service.last_success_at = t0
+    service.last_attempt_at = t0
+    source.outcome = FetchOutcome.NOT_MODIFIED
     ok, msg = await service.refresh_schedule_data()
     assert ok
     # 成功确认，last_success_at 更新为最新

@@ -36,6 +36,9 @@ class CalendarQueryService(Protocol):
     def activity_count(self) -> int:
         """返回当前快照中的活动数。"""
 
+    def list_reminder_deadlines(self) -> list[Any]:
+        """返回当前快照里具备确定截止时间的活动。"""
+
     def format_schedule_text(
         self,
         days: int,
@@ -133,8 +136,8 @@ class CalendarApplication:
             )
 
         context = self._calendar.freeze_query_context(current)
-        has_snapshot = self._calendar.has_snapshot()
-        warning = self._calendar.last_sync_error
+        state = getattr(context, "snapshot_state", None)
+        warning = state.sync_warning if state is not None else self._calendar.last_sync_error
         fallback_text = self._calendar.format_schedule_text(
             days, context.now, warning, context=context
         )
@@ -142,10 +145,10 @@ class CalendarApplication:
         return CalendarScheduleSnapshot(
             context=context,
             horizon_days=days,
-            has_snapshot=has_snapshot,
-            activity_count=self._calendar.activity_count(),
-            data_quality=self._calendar.data_quality,
-            last_updated_at=self._calendar.last_updated_at,
+            has_snapshot=state.has_snapshot if state is not None else self._calendar.has_snapshot(),
+            activity_count=state.activity_count if state is not None else self._calendar.activity_count(),
+            data_quality=context.health_display if state is not None else self._calendar.data_quality,
+            last_updated_at=state.last_updated_at if state is not None else self._calendar.last_updated_at,
             sync_warning=warning,
             background_path=background_path,
             fallback_text=fallback_text,
@@ -187,7 +190,7 @@ class CalendarApplication:
         """优先返回日程快照的截止提醒，否则使用调用方的本地回退。"""
         if self._calendar is None:
             return fallback
-        if self._calendar.has_snapshot() and self._calendar.activity_count() > 0:
+        if self._calendar.has_snapshot():
             return self._calendar.list_reminder_deadlines()
         return fallback
 

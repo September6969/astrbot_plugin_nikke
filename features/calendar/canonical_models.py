@@ -694,6 +694,17 @@ def quality_badge(quality: str, updated_at: datetime | None = None) -> str:
 
 
 @dataclass(frozen=True)
+class QuerySnapshotState:
+    """必须与事件同一时刻读取的公开日程状态。"""
+
+    has_snapshot: bool
+    activity_count: int
+    last_updated_at: str | None
+    content_updated_at: datetime | None
+    sync_warning: str
+
+
+@dataclass(frozen=True)
 class QueryContext:
     """单次用户查询冻结的统一上下文。
 
@@ -711,3 +722,4 @@ class QueryContext:
     coverage: str = Coverage.COMPLETE.value
     health_display: str = "DATA OK"
     source_display: str = "GAMEKEE"
+    snapshot_state: QuerySnapshotState | None = None
