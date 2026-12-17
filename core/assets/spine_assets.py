@@ -15,6 +15,7 @@ from ...integrations.spine.deadline import from_budget, remaining
 from .environment import AssetEnvironment
 from .image_codec import AssetImageCodec
 from .models import AssetResult
+from .portrait_state import PortraitState, selection
 from .resource_url import game_resource_url
 
 logger = logging.getLogger("nikke.asset_manager")
@@ -23,6 +24,11 @@ logger = logging.getLogger("nikke.asset_manager")
 class SpineAssetService:
     def __init__(self, environment: AssetEnvironment) -> None:
         self.env = environment
+        self.state = PortraitState(environment.cache_dir)
+
+    def _versions(self, version):
+        renderer=self.env.spine_renderer
+        return str(version or "auto-"+"-".join(renderer.supported_runtime_versions or ("none",))), str(renderer.RENDERER_VERSION)
 
     def cache_key(
         self,
@@ -68,17 +74,21 @@ class SpineAssetService:
             return self._get_character_portrait(name_code, resource_id, costume_id, deadline=from_budget(self.env.spine_budget_seconds, deadline))
         except TimeoutError:
             logger.info("PORTRAIT_RESOLUTION: portrait_source=runtime result=deadline_exceeded")
-            return self.env.fallback("portrait")
+            return self.state.report(selection(self.env.nikke_db,resource_id,costume_id),self.env.fallback("portrait"),"中性占位","预算耗尽")
 
     def _get_character_portrait(self, name_code, resource_id, costume_id, *, deadline) -> Image.Image:
         """先用已验证 bundled 图；否则按固定 upstream bundle 生成本地缓存。"""
         del name_code
+        key = selection(self.env.nikke_db,resource_id,costume_id)
+        def finish(image, result, reason="已返回", version=None):
+            return self.state.report(key,image,result,reason,version)
+        reason = "角色或衣装未解析"
         remaining(deadline)
         render_id = self.env.nikke_db.resolve_render_id(resource_id, costume_id) if resource_id else "missing"
         if render_id != "missing":
             bundled = self.get_static_portrait(render_id, costume_id)
             if bundled is not None:
-                return bundled
+                return finish(bundled,"已验证打包图")
 
             asset_id, separator, skin = render_id.partition("@")
             from ...integrations.spine.local_resolver import LocalSpineBundleResolver, LocalSpineResolveError
@@ -91,18 +101,20 @@ class SpineAssetService:
                         asset_id, LocalSpineBundleResolver().resolve(asset_id),
                         animation=animation, skin=skin if separator else None, deadline=deadline,
                     )
-                    return image if image is not None else self.env.fallback("portrait")
+                    return finish(image,"本地 Spine 渲染") if image is not None else finish(self.env.fallback("portrait"),"中性占位","本地渲染失败")
                 except LocalSpineResolveError as exc:
                     logger.warning("LOCAL_SPINE_PORTRAIT: render_id=%s result=invalid_bundle (%s)", asset_id, type(exc).__name__)
-                    return self.env.fallback("portrait")
+                    return finish(self.env.fallback("portrait"),"中性占位","本地资源包无效")
             runtime_versions = getattr(self.env.spine_renderer, "supported_runtime_versions", ())
             source = self.env.nikke_db.resolve_spine_bundle_source(
                 asset_id,
-                allow_remote=self.env.remote and bool(runtime_versions),
+                allow_remote=self.env.remote and bool(runtime_versions), refresh_on_miss=True,
                 deadline=deadline,
             )
+            animation = IdleAnimationResolver.resolve_for_asset(asset_id) or "idle"
+            identity = (render_id,*key,animation)
             if source is not None:
-                animation = IdleAnimationResolver.resolve_for_asset(asset_id) or "idle"
+                versions=(source.source_version,*self._versions(source.runtime_version))
                 cache_key = self.cache_key(
                     render_id,
                     asset_id,
@@ -115,7 +127,9 @@ class SpineAssetService:
                 cached = self.env.spine_renderer.cached_portrait(cache_key)
                 remaining(deadline)
                 if cached is not None and read_anchor(cached) is not None:
-                    return cached
+                    self.state.save(identity,versions)
+                    return finish(cached,"当前版本渲染缓存",version=source.source_version)
+                reason="远程素材已关闭" if not self.env.remote else "未配置兼容 worker" if not runtime_versions else "渲染未生成可用图"
                 if self.env.remote:
                     rendered = self.env.spine_renderer.render_remote_portrait(
                         asset_id=asset_id, source_version=source.source_version,
@@ -125,18 +139,36 @@ class SpineAssetService:
                         deadline=deadline,
                     )
                     if rendered is not None:
-                        return rendered
+                        anchored=read_anchor(rendered) is not None
+                        if anchored:
+                            self.state.save(identity,versions)
+                        return finish(rendered,"当前版本新渲染" if anchored else "当前版本缓存",
+                                      "已返回" if anchored else "锚点未校验",source.source_version)
+                    get_reason=getattr(self.env.spine_renderer,"remote_outcome",None)
+                    if callable(get_reason):
+                        reason=get_reason(cache_key) or reason
                 # 补算失败或禁止联网时，保留仍可显示的旧图。
                 if cached is not None:
-                    return cached
+                    return finish(cached,"当前版本缓存",reason,source.source_version)
             else:
+                reason="固定快照未能组成资源包"
                 logger.info(
                     "PORTRAIT_RESOLUTION: render_id=%s portrait_source=upstream result=bundle_unavailable",
                     render_id,
                 )
+            # 不信任历史记录里的文件名：用当前人物、衣装、动画重建同身份旧缓存键。
+            previous = self.state.load(identity)
+            if previous is not None:
+                version, runtime, renderer = previous
+                old_key = self.env.nikke_db.compute_cache_key(render_id.replace("@","_skin_"),costume_id,
+                    source_version=version,runtime_version=runtime,renderer_version=renderer,animation=animation)
+                remaining(deadline)
+                old=self.env.spine_renderer.cached_portrait(old_key)
+                if old is not None and read_anchor(old) is not None:
+                    return finish(old,"同角色同衣装旧图",reason,version)
         else:
             logger.info("PORTRAIT_RESOLUTION: render_id=missing portrait_source=none result=identity_unavailable")
-        return self.env.fallback("portrait")
+        return finish(self.env.fallback("portrait"),"中性占位",reason)
 
 class CharacterAssetService:
     def __init__(

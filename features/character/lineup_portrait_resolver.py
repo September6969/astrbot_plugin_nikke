@@ -254,18 +254,6 @@ class LineupPortraitResolver:
             except ValueError:
                 pass
 
-        # 2. 通过 costume_id 解析
-        if costume_id is not None:
-            c_str = str(costume_id).strip()
-            if c_str in self._costume_map:
-                c_info = self._costume_map[c_str]
-                if res_id is None:
-                    res_id = c_info["resource_id"]
-                costume_idx = c_info["costume_index"]
-            else:
-                # 记录皮肤未找到，后续将尝试降级回原皮
-                fallback_reason = f"COSTUME_ID_{c_str}_NOT_FOUND"
-
         # 3. 通过 character_id / tid 解析角色主体
         lookup_id = character_id if character_id is not None else tid
         if lookup_id is not None and res_id is None:
@@ -299,6 +287,21 @@ class LineupPortraitResolver:
                     res_id = entry["resource_id"]
                     char_name = entry["name"]
 
+        def neutral(reason):
+            return LineupPortraitResolution(self.fallback_file,"/character/si/default_avatar.webp",
+                                           True,reason,char_id_val,res_id,0,char_name)
+        # 先确定请求的角色，再核验皮肤所属者。同序号不等于同一件衣装。
+        selected = str(costume_id).strip().lower() if costume_id is not None else ""
+        if selected not in {"", "0", "default"}:
+            if res_id is None and any(value is not None for value in (resource_id,avatar_id,lookup_id)):
+                return neutral("UNRECOGNIZED_CHARACTER_ID")
+            info=self._costume_map.get(selected)
+            if info is None:
+                return neutral(f"COSTUME_ID_{selected}_NOT_FOUND")
+            if res_id is not None and res_id!=info["resource_id"]:
+                return neutral("COSTUME_OWNER_MISMATCH")
+            res_id,costume_idx=info["resource_id"],info["costume_index"]
+
         # 4. 若匹配到角色，定位对应头像文件
         if res_id is not None:
             if char_name == "Unknown" and res_id in self._res_to_char:
@@ -324,25 +327,8 @@ class LineupPortraitResolver:
                     character_name=char_name,
                 )
 
-            # 皮肤头像未命中，多级降级：尝试原皮 (00)
             if costume_idx != 0:
-                default_fn = f"si_c{res_id:03d}_00_s.webp"
-                default_path = self._locate_file(default_fn)
-                if not default_path:
-                    default_path = self._locate_file(f"si_c{res_id:03d}_00_s.png")
-
-                if default_path:
-                    logger.debug("Costume %d missing, fell back to default for res %d", costume_idx, res_id)
-                    return LineupPortraitResolution(
-                        local_path=default_path,
-                        relative_uri=f"/character/si/{default_path.name}",
-                        is_fallback=True,
-                        fallback_reason=f"COSTUME_{costume_idx}_PORTRAIT_MISSING_FALLBACK_DEFAULT",
-                        character_id=char_id_val,
-                        resource_id=res_id,
-                        costume_index=0,
-                        character_name=char_name,
-                    )
+                return neutral("COSTUME_PORTRAIT_FILE_MISSING")
 
             # 原皮也不存在，降级到默认占位图
             logger.warning("Portrait asset missing for res %d, using default avatar", res_id)
