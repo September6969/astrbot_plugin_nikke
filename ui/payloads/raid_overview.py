@@ -114,7 +114,7 @@ class UnionOverviewT2IPayloadBuilder:
         while len(bosses) < 5:
             bosses.append(
                 {
-                    "name": "Boss 记录未返回",
+                    "name": "首领记录未返回",
                     "hp": "Unknown",
                     "percent": "Unknown",
                     "bar": None,

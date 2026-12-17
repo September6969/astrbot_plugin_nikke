@@ -4,20 +4,78 @@
 <style>
 <!-- SHARED_CSS -->
 :root { --canvas-width: {{ canvas.width }}px; }
-body { width: {{ canvas.width }}px; height: {{ canvas.height }}px; overflow: hidden; }
-.sheet { width: {{ canvas.width }}px; height: {{ canvas.height }}px; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; background: radial-gradient(circle at top right, rgba(166,191,213,0.08), transparent 46%), var(--bg); }
-.hdr { height: 44px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
-.hdr h1 { font-size: 28px; font-weight: 800; letter-spacing: 1px; line-height: 1.2; }
-.hdr .sub { font-size: max(18px, var(--font-min)); color: var(--muted); }
-.grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); gap: 12px; }
-.cell { position: relative; min-width: 0; min-height: 0; background: var(--panel); border: 2px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-.cell img { width: 100%; height: 100%; object-fit: cover; object-position: center top; display: block; }
-.cell .placeholder { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 84px; font-weight: 800; color: var(--muted); background: #1d232e; }
-.cell .pos { position: absolute; top: 8px; right: 10px; font-size: max(18px, var(--font-min)); font-weight: 700; color: var(--text); background: rgba(10, 13, 18, 0.78); padding: 2px 9px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.12); }
-.cell .name { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 10px; background: linear-gradient(transparent, rgba(10, 13, 18, 0.92) 28%); font-size: max(19px, var(--font-min)); font-weight: 600; line-height: 1.25; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body { width: {{ canvas.width }}px; height: {{ canvas.height }}px; }
+.favorites {
+  width:100%; height:100%; padding:17px 23px 20px; display:flex; flex-direction:column;
+  gap:12px; background:#101925; color:#f5f6fa;
+}
+.grid-header {
+  flex:0 0 auto; min-width:0; padding:8px 12px 10px; border-left:5px solid #f1c97b;
+  display:flex; align-items:flex-end; gap:14px; justify-content:space-between;
+}
+.grid-header h1 { font-size:43px; line-height:1.19; font-weight:850; letter-spacing:2px }
+.grid-kicker { font-size:19px; color:#f1c97b; letter-spacing:3px; font-weight:750; margin-bottom:4px }
+.grid-header .grid-meta { font-size:23px; color:#bfd0de; text-align:right; white-space:nowrap }
+.favorite-slots {
+  flex:1 1 auto; min-height:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  grid-template-rows:repeat(3,minmax(0,1fr)); gap:11px;
+}
+.grid-cell {
+  display:flex; flex-direction:column; min-width:0; min-height:0;
+  margin:0; background:#1e3043; border:1px solid #4d6479; border-radius:11px;
+}
+.cell-visual {
+  position:relative; flex:0 0 168px; border-radius:10px 10px 0 0; overflow:hidden;
+  background:#22384e; display:grid; place-items:center;
+}
+.cell-visual img {
+  /* 把替换元素的盒限定在同一画框；避免隐式格行用竖图固有尺寸撑高。 */
+  position:absolute; inset:0; width:100%; height:100%; object-fit:contain; object-position:center;
+}
+.cell-index {
+  position:absolute; top:8px; left:8px; color:#fff; background:#101c2c; padding:3px 8px;
+  font-size:22px; font-weight:850; line-height:1.2; border-radius:5px; border:1px solid #687c91;
+}
+.grid-placeholder {
+  width:auto; height:auto; display:flex; align-items:center; flex-direction:column; gap:1px;
+  color:#d4e2ef; font-size:21px; text-align:center;
+}
+.grid-placeholder strong { font-size:56px; line-height:1.14; font-weight:800; color:#aac6df }
+.cell-caption {
+  flex:1 1 auto; min-height:0; display:flex; flex-direction:column;
+  justify-content:center; gap:3px; padding:6px 11px 7px; text-align:center;
+}
+.cell-name { font-size:35px; line-height:1.19; font-weight:800; overflow-wrap:anywhere }
+.cell-name.compact { font-size:26px }
+.cell-name.dense { font-size:20px }
+.cell-skin { font-size:20px; line-height:1.17; font-weight:650; color:#f5d396; overflow-wrap:anywhere }
+.grid-cell.is-empty { border-style:dashed }
+.grid-cell.is-empty .cell-name { color:#bdd0df }
 </style></head><body>
-<div class="sheet">
-  <header class="hdr"><h1>{{ title }}</h1><span class="sub">3×3 · 共 {{ cells|length }} 格</span></header>
-  <main class="grid">{% for cell in cells %}<div class="cell">{% if cell.portrait %}<img src="{{ cell.portrait }}" alt="">{% else %}<div class="placeholder">{{ cell.name[:1] }}</div>{% endif %}<div class="pos">P{{ cell.index }}</div><div class="name">{{ cell.name }}</div></div>{% endfor %}</main>
-</div>
+<section class="favorites">
+  <header class="grid-header">
+    <div><p class="grid-kicker">妮姬 / 本命记录</p><h1>{{ title }}</h1></div>
+    <p class="grid-meta">3 × 3　·　已填 {{ filled_count|default(cells|length) }} / 9 格</p>
+  </header>
+  <main class="favorite-slots">
+  {% for cell in cells %}
+    <figure class="grid-cell{% if cell.empty|default(false) %} is-empty{% endif %}">
+      <div class="cell-visual">
+      {% if cell.portrait %}
+        <img src="{{ cell.portrait }}" alt="">
+      {% elif not cell.empty|default(false) %}
+        <div class="placeholder grid-placeholder"><strong aria-hidden="true">{{ cell.name[:1] }}</strong><span>头像暂缺</span></div>
+      {% else %}
+        <div class="placeholder grid-placeholder"><strong aria-hidden="true">—</strong></div>
+      {% endif %}
+      <span class="cell-index">P{{ cell.index }}</span>
+      </div>
+      <figcaption class="cell-caption">
+        <div class="cell-name {{ cell.name_size|default('regular') }}">{{ cell.name }}</div>
+        {% if cell.skin_name|default('') %}<div class="cell-skin">{{ cell.skin_name }}</div>{% endif %}
+      </figcaption>
+    </figure>
+  {% endfor %}
+  </main>
+</section>
 </body></html>

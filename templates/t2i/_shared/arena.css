@@ -1,17 +1,40 @@
-/* 竞技场单队解队与三队排阵共享样式；行高显式声明，供 ui/payloads/arena.py 的高度模型逐项对齐。 */
-:root{--canvas-width:1000px}
-*{box-sizing:border-box}
-body{margin:0;width:1000px;padding:38px;background:var(--bg);color:var(--text);font-family:"Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-size:16px;line-height:1.5}
-h1{font-size:38px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
-h2{font-size:23px;line-height:1.5;margin:8px 0 12px}
-.source{color:var(--muted);font-size:17px;line-height:1.5;overflow-wrap:anywhere}
-.match{margin-top:22px;padding:22px;background:var(--panel);border:1px solid var(--line);border-radius:12px;break-inside:avoid}
-.side{font-size:18px;line-height:1.5}
-.lineup{display:flex;gap:10px}
-.member{width:20%;min-width:0;text-align:center;background:var(--bg);padding:10px 4px;border-radius:6px}
-.member img{display:block;width:64px;height:64px;object-fit:contain;margin:4px auto 2px}
-.name{font-size:17px;line-height:1.5;min-height:28px;overflow-wrap:anywhere}
-.pos{font-size:17px;line-height:1.4;color:var(--muted)}
-.details{font-size:18px;line-height:1.65;margin:12px 0 0;overflow-wrap:anywhere}
-.risk{color:var(--state-partial)}
-.footer{font-size:17px;line-height:1.6;margin-top:24px;overflow-wrap:anywhere}
+/* 此片段只用于两种竞技场卡。行高与留白同步到 ui/payloads/arena.py。 */
+:root { --canvas-width:1000px; --bg:#edf2f7; --text:#172a43; --muted:#4e627b; }
+body { width:1000px; margin:0; padding:28px 32px; overflow-wrap:anywhere; }
+.arena-hero { background:#14283f; color:#f2f6fb; border-top:6px solid #6497c1; border-radius:16px; padding:14px 24px 16px; }
+.arena-hero h1 { font-size:48px; line-height:56px; }
+.source { font-size:20px; line-height:28px; margin-top:4px; color:#d0dfed; }
+.match{margin-top:22px; padding:18px; border:1px solid #cbd8e5; background:#fff; border-radius:14px; break-inside:avoid; }
+.match h2 { font-size:36px; line-height:44px; }
+.lane { margin-top:10px; display:grid; grid-template-columns:104px repeat(5,minmax(0,1fr)); gap:8px; min-width:0; }
+.side {
+  display:grid; place-items:center; border-radius:8px; padding:6px;
+  text-align:center; font-size:23px; line-height:26px; font-weight:800;
+  color:#3c5272; background:#e9f0f8;
+}
+.lane.enemy .side { color:#723b4d; background:#f4eaf0; }
+.member { min-width:0; background:#f0f4f8; padding:7px; border-radius:8px; text-align:center; }
+.lane.enemy .member { background:#fbf4f7; }
+.pos { font-size:18px; line-height:22px; font-weight:800; color:#4f617a; }
+.member-portrait { height:48px; margin:4px auto 2px; text-align:center; }
+.member-portrait img { width:50px; height:48px; margin:auto; border-radius:6px; object-fit:contain; background:#dce8f2; }
+.portrait-missing {
+  display:grid; place-items:center; width:50px; height:48px; margin:auto; border-radius:6px;
+  background:#dce7f2; font-size:18px; color:#425972;
+}
+/* 敌我 P1–P5 共用列宽，长名换行。 */
+.name { font-size:24px; line-height:28px; font-weight:740; min-height:28px; line-break:anywhere; }
+.enemy-axis { color:#60384e; font-size:20px; line-height:26px; margin-top:5px; line-break:anywhere; }
+.arena-insight { display:grid; grid-template-columns:minmax(0,1fr) 184px; gap:10px; margin-top:12px; }
+.arena-insight > div { padding:9px 12px; border-radius:8px; background:#e8f0fa; min-width:0; line-break:anywhere; }
+.insight-label { color:#355574; font-size:20px; line-height:24px; font-weight:800; }
+.chain-state { margin-left:8px; color:#235847; }
+.chain-state.is-incomplete { color:#784414; }
+.chain-value { color:#193b5d; font-size:26px; line-height:32px; font-weight:700; }
+.chain-entry { display:inline-block; max-width:100%; }
+.chain-position { white-space:nowrap; }
+.match-speed { color:#193b5d; font-size:36px; line-height:42px; font-weight:800; }
+.arena-reasons { margin-top:9px; font-size:20px; line-height:28px; line-break:anywhere; }
+.arena-risks { color:#754214; margin-top:7px; font-size:19px; line-height:26px; line-break:anywhere; }
+.footer { color:#4e627b; margin-top:16px; font-size:19px; line-height:26px; line-break:anywhere; }
+.arena-empty { margin-top:22px; padding:18px; background:#fff; border-radius:10px; font-size:30px; line-height:38px; }

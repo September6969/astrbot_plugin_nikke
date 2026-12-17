@@ -10,27 +10,31 @@
 :root { --canvas-width: 1200px; }
 html, body { margin: 0; width: 1200px; background: #eef1f4; color: #202a33; }
 body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
-.roster { width: 1200px; height: {{ canvas.height }}px; padding: 36px 40px 28px; background: #eef1f4; }
+.roster { width: 1200px; min-height: {{ canvas.height }}px; padding: 36px 40px 28px; background: #eef1f4; }
 .roster-header { display: flex; justify-content: space-between; align-items: end; min-height: 176px; padding: 0 4px 28px; }
-.eyebrow { color: #438b9a; font-size: 20px; font-weight: 700; letter-spacing: 2px; }
+.eyebrow { color: #356b77; font-size: 20px; font-weight: 700; letter-spacing: 2px; }
 .roster-title { margin: 10px 0 0; color: #202a33; font-size: 48px; line-height: 1.15; font-weight: 800; }
 .roster-commander { margin-top: 12px; color: #65727e; font-size: 24px; }
-.roster-count { max-width: 330px; padding: 12px 18px; border-radius: 14px; background: #ffffff; color: #4b626e; font-size: 22px; font-weight: 700; text-align: right; }
-.roster-grid { display: grid; grid-template-columns: 60px 72px minmax(220px, 1fr) 84px 190px 220px 165px; align-items: center; column-gap: 8px; }
+.roster-count { max-width: 515px; padding: 12px 18px; border-radius: 14px; background: #ffffff; color: #4b626e; font-size: 39px; font-weight: 700; text-align: right; }
+.roster-grid { display: grid; grid-template-columns: 60px 72px minmax(220px, 1fr) 84px 224px 187px 165px; align-items: center; column-gap: 8px; }
 /* 表头左右留白 = 行内边距 14px + 边框 1px，使每个标签与下方数据列逐列对齐。 */
-.roster-labels { min-height: 46px; padding: 0 15px 8px; color: #6f7d87; font-size: 28px; line-height: 1; font-weight: 700; }
+.roster-labels { min-height: 46px; padding: 0 15px 8px; color: #53626c; font-size: 28px; line-height: 1; font-weight: 700; }
 .roster-labels span { white-space: nowrap; }
+.roster-labels .power-heading { text-align: right; }
+.roster-labels .skills-heading { text-align: center; }
 .roster-row { min-height: 100px; margin-bottom: 8px; padding: 12px 14px; border: 1px solid #e1e7eb; border-radius: 16px; background: #fff; }
 .roster-row.top-three { border-color: #9fcbd0; background: linear-gradient(90deg, #f4fbfb, #ffffff 46%); }
-.rank { color: #87949c; font-size: 22px; font-weight: 800; text-align: center; }
-.top-three .rank { color: #287f8d; }
+.rank { color: #546670; font-size: 22px; font-weight: 800; text-align: center; }
+.top-three .rank { color: #226773; }
 .avatar { display: grid; width: 72px; height: 72px; overflow: hidden; place-items: center; border: 2px solid #d6e2e5; border-radius: 50%; background: #e7eef0; color: #61747b; font-size: 24px; font-weight: 800; }
 .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .identity { min-width: 0; }
-.name { color: #25313b; font-size: 24px; line-height: 1.22; font-weight: 750; overflow-wrap: anywhere; }
+.name { color: #25313b; font-size: 39px; line-height: 1.18; font-weight: 750; overflow-wrap: anywhere; }
+.name small { color: #53626c; font-size: 21px; }
 .identity-note { margin-top: 5px; color: #5f6f7a; font-size: var(--font-min); line-height: 26px; word-break: keep-all; overflow-wrap: anywhere; }
-.metric { min-width: 0; color: #36434d; font-size: 20px; line-height: 1.25; font-weight: 650; text-align: center; overflow-wrap: anywhere; }
-.combat { color: #1d5865; font-size: 23px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.metric { min-width: 0; color: #36434d; font-size: 30px; line-height: 1.25; font-weight: 650; text-align: center; overflow-wrap: anywhere; }
+.combat { margin-top: 0; color: #154d59; font-size: 39px; font-variant-numeric: tabular-nums; text-align: right; white-space: normal; }
+.combat.long { font-size: 31px; }
 .skills { color: #53626c; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .progress { color: #56666e; font-size: 28px; line-height: 1.15; }
 .progress span { display: block; }
@@ -48,9 +52,9 @@ body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
 .opt-tier { color: #4a626b; font-size: 20px; font-weight: 700; text-align: right; white-space: nowrap; }
 .empty { display: grid; min-height: 120px; place-items: center; border: 1px dashed #b8c6cb; border-radius: 16px; background: #fff; color: #697984; font-size: 24px; }
 .roster-footer { margin-top: 18px; padding: 14px 4px 0; border-top: 1px solid #d4dde1; color: #5f6f7a; font-size: 20px; line-height: 29px; }
-.options-row.high,.options-row.high .opt-value,.options-row.high .opt-tier{color:#0077cc}
+.options-row.high,.options-row.high .opt-value,.options-row.high .opt-tier{color:#005c9e}
 .options-row.max{background:#000;border-color:#000;color:#58b9ff}
-.options-row.max .opt-value,.options-row.max .opt-tier,.options-row.max .opt-note{color:#58b9ff}
+.options-row.max .opt-label,.options-row.max .opt-value,.options-row.max .opt-tier,.options-row.max .opt-note{color:#58b9ff}
 </style>
 </head>
 <body>
@@ -65,7 +69,7 @@ body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
   </header>
   {% if rows %}
   <div class="roster-grid roster-labels" aria-hidden="true">
-    <span>排名</span><span>头像</span><span>妮姬</span><span>等级</span><span>战力</span><span>技能 1 / 2 / 爆裂</span><span>突破 / 核心</span>
+    <span>排名</span><span>头像</span><span>妮姬</span><span>等级</span><span class="power-heading">战力</span><span class="skills-heading">技能 1 / 2 / 爆裂</span><span>突破 / 核心</span>
   </div>
   <section class="roster-list">
   {% for row in rows %}
@@ -80,7 +84,7 @@ body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
         {% if not row.identity_verified %}<div class="identity-note">{{ row.identity_note }}</div>{% elif row.avatar_note %}<div class="identity-note">{{ row.avatar_note }}</div>{% endif %}
       </div>
       <div class="metric">{{ row.level }}</div>
-      <div class="metric combat">{{ row.combat }}</div>
+      <div class="metric combat{% if row.combat|string|length > 10 %} long{% endif %}">{{ row.combat }}</div>
       <div class="metric skills">{{ row.skills }}</div>
       <div class="metric progress"><span>{{ row.grade }}</span><span>{{ row.core }}</span></div>
       {% if row.options %}

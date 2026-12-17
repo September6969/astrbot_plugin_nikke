@@ -38,11 +38,17 @@ class SoloRaidPayloadBuilder:
                     "chain_ok": team.chain_ok,
                     "damage": team.damage,
                     "issues": list(team.issues),
+                    # 诊断详细归属仍来自编组引擎；只合并显示上重复的「缺少 Bn 定位 / 缺少 Bn」。
+                    "display_issues": list(dict.fromkeys(
+                        issue.removesuffix(" 定位") if issue in {
+                            "缺少 B1 定位", "缺少 B2 定位", "缺少 B3 定位"
+                        } else issue for issue in team.issues
+                    )),
                     "members": [
                         {
                             "name": member.name,
                             "burst": member.burst,
-                            "burst_label": BURST_LABELS.get(member.burst, member.burst or "?"),
+                            "burst_label": BURST_LABELS.get(member.burst, "阶段未知"),
                             "element": member.element,
                             "portrait": self._portrait(member),
                         }
@@ -50,6 +56,8 @@ class SoloRaidPayloadBuilder:
                     ],
                 }
             )
+        # 每队已显示各自诊断，页尾只放非重复的整体提示。
+        team_issues = {f"第 {team.index} 队：" + "；".join(team.issues) for team in plan.teams if team.issues}
         return {
             "title": "单人突袭五队",
             "season": plan.season_name,
@@ -61,12 +69,15 @@ class SoloRaidPayloadBuilder:
             "teams": teams,
             "damage": plan.damage_total,
             "damage_text": (
-                NO_DAMAGE_NOTE
+                (plan.estimate_note or NO_DAMAGE_NOTE)
                 if plan.damage_total is None
                 else f"{plan.damage_model_label or '配置化估算'} {plan.damage_total:,}"
             ),
+            "estimate_note": plan.estimate_note if plan.damage_total is not None else "",
             "issues": list(plan.issues),
-            "canvas": {"width": CANVAS_WIDTH, "height": 260 + 300 * max(1, len(teams))},
+            "global_issues": [issue for issue in plan.issues if issue not in team_issues],
+            # 仍显式设置视口，长文本额外增加的实际高度由全页 PNG 捕获。
+            "canvas": {"width": CANVAS_WIDTH, "height": 240 + 148 * max(1, len(teams))},
         }
 
 

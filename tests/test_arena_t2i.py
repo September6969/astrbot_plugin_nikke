@@ -84,6 +84,8 @@ async def test_long_result_pages_publish_together_or_fall_back(arena, fail_secon
     ))
     if fail_second:
         reply, = result.messages
-        assert isinstance(reply, TextReply) and "第 3 场对位" in reply.text
+        assert isinstance(reply, TextReply)
+        # 文字一直使用「第 N 场」；应核对全部对局，而不是要求复制卡片标题。
+        assert all(f"\n第 {index} 场\n" in reply.text for index in range(1, 4))
     else:
         assert result.messages == tuple(ImageReply(f"test-{index}.png") for index in range(1, len(pages) + 1))

@@ -1,11 +1,52 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1000">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; font-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
 <!-- SHARED_CSS -->
 <!-- ARENA_CSS -->
-</style></head><body><h1>{{ title }}</h1><p class="source">{{ source }} · {{ model_version }}</p>
-{% for match in matches %}<section class="match"><h2>{{ match.label }}</h2>
-{% set lineups = [('敌方',match.enemy),('我方',match.team)] if loop.first else [('我方',match.team)] %}{% for label, members in lineups %}<p class="side">{{ label }} P1–P5</p><div class="lineup">{% for member in members %}<div class="member"><div class="pos">P{{ member.position }}</div>{% if member.portrait %}<img src="{{ member.portrait }}" alt="">{% endif %}<div class="name">{{ member.name }}</div></div>{% endfor %}</div>{% endfor %}
-<p class="details">爆裂轴 {{ match.chain }}<br>速度 {{ match.speed }}<br>{{ match.reasons|join('；') }}</p><p class="details risk">{{ match.warnings|join(' ') }}</p></section>{% endfor %}
-<div class="footer">{% for warning in warnings %}<div>{{ warning }}</div>{% endfor %}</div></body></html>
+</style></head>
+<body><main>
+  <header class="arena-hero"><h1>{{ title }}</h1><p class="source">参考来源：{{ source }} · {{ model_version }}</p></header>
+  {% for match in matches %}
+  <section class="match">
+    <h2>{{ match.label }}</h2>
+    {% set lineups = [('敌方 P1–P5', match.enemy, 'enemy'), ('我方 P1–P5', match.team, 'ally')] if loop.first else [('我方 P1–P5', match.team, 'ally')] %}
+    {% for label, members, side in lineups %}
+    <div class="lane {{ side }}">
+      <div class="side">{{ label }}</div>
+      {% set portraits = members|selectattr('portrait')|list %}
+      {% for member in members %}
+      <div class="member">
+        <div class="pos">P{{ member.position }}</div>
+        {% if portraits %}
+        <div class="member-portrait">{% if member.portrait %}<img src="{{ member.portrait }}" alt="">
+        {% else %}<span class="portrait-missing">缺图</span>{% endif %}</div>
+        {% endif %}
+        <div class="name">{{ member.name }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% if side == 'enemy' and match.enemy_speed is defined %}
+    <p class="enemy-axis">敌方充能 {{ match.enemy_speed }}{% if match.enemy_chain %} · 爆裂轴 {{ match.enemy_chain }}{% endif %}</p>
+    {% endif %}
+    {% endfor %}
+    <div class="arena-insight">
+      <div><p class="insight-label">我方爆裂轴{% if match.chain_ok is defined %}<span class="chain-state{{ ' is-incomplete' if not match.chain_ok else '' }}">{{ '链完整' if match.chain_ok else '链有缺口' }}</span>{% endif %}</p>
+        <p class="chain-value">
+          {%- if match.chain_steps|default([]) -%}
+          {%- for step in match.chain_steps -%}
+          <span class="chain-entry">B{{ step.stage }}={{ step.name }}<wbr><span class="chain-position">(P{{ step.position }})</span></span>{{ ' → ' if not loop.last else '' }}
+          {%- endfor -%}
+          {%- if match.chain_missing %} ｜缺少 {{ match.chain_missing|join('、') }}{% endif -%}
+          {%- else -%}{{ match.chain or '爆裂数据不足' }}{%- endif -%}
+        </p></div>
+      <div><p class="insight-label">我方充能参考</p><p class="match-speed">{{ match.speed_label|default(match.speed) or '数据不足' }}</p></div>
+    </div>
+    {% if match.reasons %}<p class="arena-reasons">{{ match.reasons|join('；') }}</p>{% endif %}
+    {% if match.warnings %}<p class="arena-risks">{{ match.warnings|join(' ') }}</p>{% endif %}
+  </section>
+  {% else %}
+  <p class="arena-empty">当前没有可展示的推荐方案。</p>
+  {% endfor %}
+  {% if warnings %}<footer class="footer">{% for warning in warnings %}<div>{{ warning }}</div>{% endfor %}</footer>{% endif %}
+</main></body></html>
