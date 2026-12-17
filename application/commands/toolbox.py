@@ -14,21 +14,9 @@ from .growth import GrowthCommandHandler
 from .info_feeds import InfoFeedsCommandHandler
 from .shiftypad import ShiftypadCommandHandler
 from .solo_raid import SoloRaidCommandHandler, SoloRenderer
+from .toolbox_catalog import DEFAULT_TOOLBOX_FIELDS, default_feature_domains
 
-FEATURE_TO_DOMAIN_ATTR: dict[str, str] = {
-    "gacha": "info_feeds",
-    "news": "info_feeds",
-    "counsel": "calc_tools",
-    "sync": "calc_tools",
-    "wishlist": "calc_tools",
-    "overload": "calc_tools",
-    "overload_sim": "calc_tools",
-    "soloraid": "solo_raid",
-    "uid": "shiftypad",
-    "growth": "growth",
-    "grid": "favorite_grid",
-    "grid_rank": "favorite_grid",
-}
+FEATURE_TO_DOMAIN_ATTR: dict[str, str] = default_feature_domains()
 
 
 def build_toolbox_handlers(
@@ -40,14 +28,7 @@ def build_toolbox_handlers(
 ) -> dict[str, Any]:
     """按业务领域实例化六组独立的工具命令处理器。"""
     if services is None:
-        return {
-            "info_feeds": None,
-            "calc_tools": None,
-            "solo_raid": None,
-            "shiftypad": None,
-            "growth": None,
-            "favorite_grid": None,
-        }
+        return dict.fromkeys(DEFAULT_TOOLBOX_FIELDS)
     return {
         "info_feeds": InfoFeedsCommandHandler(services, clock=clock),
         "calc_tools": CalcToolsCommandHandler(services, clock=clock),
