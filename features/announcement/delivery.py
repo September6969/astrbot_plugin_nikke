@@ -36,6 +36,7 @@ class PlannedPush:
 
 class AnnouncementDelivery:
     SETTING = "announcement_delivery_v1"
+    _VERSIONED_RECEIPT_TYPES = frozenset({"announcement"})
     DISPATCH_INTENT = "DISPATCH_INTENT"
     CONFIRMED_SUCCESS = "CONFIRMED_SUCCESS"
     CONFIRMED_FAILURE = "CONFIRMED_FAILURE"
@@ -209,8 +210,11 @@ class AnnouncementDelivery:
             if aware(record["pushed_at"]) >= cutoff:
                 continue
             target = state["targets"].get(record["target"])
-            if target is not None and record["push_type"] == "announcement":
-                baseline = target["baseline"]
+            if target is not None and record["push_type"] in self._VERSIONED_RECEIPT_TYPES:
+                baseline = target.setdefault("baseline", {})
+                if not isinstance(baseline, dict):
+                    # 无法安全保存版本水位时保留原回执，不能删掉唯一的防重证据。
+                    continue
                 entity = record["entity_id"]
                 baseline[entity] = max(baseline.get(entity, 0), record["version"])
             del state["delivered"][key]
