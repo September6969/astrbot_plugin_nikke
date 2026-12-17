@@ -74,11 +74,11 @@ class LineupPortraitResolverTests(unittest.TestCase):
         self.assertIsInstance(res, LineupPortraitResolution)
         self.assertTrue(res.is_fallback)
         self.assertIn("COSTUME_ID_9999999_NOT_FOUND", res.fallback_reason)
-        # 应优雅降级为原皮 (00)
+        # 未知衣装必须使用中性占位。
         self.assertEqual(res.costume_index, 0)
         self.assertEqual(res.resource_id, 10)
         self.assertTrue(res.local_path.is_file())
-        self.assertTrue(str(res.local_path).endswith("si_c010_00_s.webp"))
+        self.assertIn("default_avatar",str(res.local_path))
 
     def test_fallback_when_character_unknown(self):
         # 完全未知的角色 ID
