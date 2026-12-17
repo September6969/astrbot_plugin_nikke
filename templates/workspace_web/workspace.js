@@ -1,16 +1,25 @@
-"use strict";
+import { mountRoster } from "./roster.js";
 
 (() => {
   const state = {
     csrf: "",
-    lastProfileText: "",
-    lastSoloText: "",
-    lastArenaText: "",
-    lastSyncText: "",
+    binding: null,
+    expired: false,
     shareTargetAvailable: false,
-    confirmToken: "",
     bindToken: "",
   };
+
+  const shareResults = Object.fromEntries(Object.entries({
+    profile: "btn-share-profile", solo_raid: "btn-sr-share",
+    arena: "btn-arena-share", sync: "btn-ws-sync-share",
+  }).map(([kind, button]) => [kind, { button, revision: 0, text: "" }]));
+  // These portal errors explicitly precede any QQ delivery; an arbitrary HTTP error is not a receipt.
+  const SHARE_NOT_SENT = new Set([
+    "SENDER_UNAVAILABLE", "INVALID_CONFIRM_PARAMS", "CONFIRM_EXPIRED",
+    "FORBIDDEN_CSRF", "FORBIDDEN_ORIGIN", "UNAUTHORIZED", "RATE_LIMITED",
+  ]);
+  let preview = null;
+  let bindingRevision = 0;
 
   function el(id) {
     return document.getElementById(id);
@@ -34,8 +43,22 @@
     }
     const resp = await fetch(url, Object.assign({ credentials: "same-origin" }, options, { headers }));
     const data = await resp.json().catch(() => ({ ok: false, error: "响应解析失败" }));
-    if (!resp.ok) {
-      throw new Error(data.message || data.error || `请求失败 (${resp.status})`);
+    if (resp.status === 401 && data?.code === "UNAUTHORIZED" && !state.expired) {
+      // Drop the private view immediately. GET /workspace already serves recovery when the session has expired.
+      state.expired = true;
+      state.shareTargetAvailable = false;
+      state.csrf = "";
+      state.binding = null;
+      Object.keys(shareResults).forEach(invalidateResult);
+      document.body.hidden = true;
+      window.location.replace("/workspace");
+    }
+    if (!resp.ok || data?.ok === false || !data) {
+      const err = new Error(data?.message || data?.error || `请求失败 (${resp.status})`);
+      err.status = resp.status;
+      err.code = data?.code;
+      err.deliveryStatus = data?.delivery_status;
+      throw err;
     }
     return data;
   }
@@ -92,33 +115,119 @@
     box.textContent = `已绑定：${b.nickname} | 服务器 ${b.area_id || "?"} | 尾号 ${b.masked_uid || "***"} | 凭据状态：${b.cookie_valid ? "有效" : "已过期需重绑"} | 每日汇总：${b.push_enabled ? "开启" : "关闭"}`;
   }
 
-  async function openSharePreview(kind, text) {
-    if (!text) return;
+  function dismissPreview() {
+    preview = null;
+    const dialog = el("share-dialog");
+    if (dialog.open) dialog.close();
+    for (const id of ["share-target-line", "share-redaction-line", "share-preview-box", "share-confirm-status"]) {
+      el(id).textContent = "";
+    }
+    el("btn-share-confirm").disabled = true;
+  }
+
+  function invalidateResult(kind) {
+    const result = shareResults[kind];
+    result.revision += 1;
+    result.text = "";
+    el(result.button).disabled = true;
+    if (preview?.kind === kind) dismissPreview();
+    return result.revision;
+  }
+
+  // An older request may finish after a refresh; it must not restore its text or share button.
+  async function runResult(kind, outputId, loading, request, render) {
+    const revision = invalidateResult(kind);
+    const result = shareResults[kind];
+    const output = el(outputId);
+    output.textContent = loading;
     try {
+      const data = await request();
+      if (result.revision !== revision || state.expired) return;
+      const text = render(data);
+      if (typeof text !== "string" || !text.trim()) throw new Error("本次查询没有可显示的结果。");
+      output.textContent = result.text = text;
+      el(result.button).disabled = !state.shareTargetAvailable;
+    } catch (err) {
+      if (result.revision === revision) output.textContent = err.message;
+    }
+  }
+
+  async function openSharePreview(kind) {
+    const result = shareResults[kind];
+    if (!result.text || !state.shareTargetAvailable || el(result.button).disabled) return;
+    dismissPreview();
+    const current = { kind, revision: result.revision, token: "", key: newKey("share"), submitted: false };
+    preview = current;
+    try {
+      // The server accepts ordinary text under "custom"; sync is a UI result, not a wire kind.
       const data = await apiFetch("/workspace/api/share/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, text }),
+        body: JSON.stringify({ kind: kind === "sync" ? "custom" : kind, text: result.text }),
       });
-      state.confirmToken = data.confirm_token;
+      if (preview !== current || current.revision !== result.revision) return;
+      if (!data.confirm_token || !data.target_label || !data.preview_text) throw new Error("分享预览不完整，尚未发送。");
+      current.token = data.confirm_token;
       el("share-target-line").textContent = `发送目标：${data.target_label}`;
       el("share-redaction-line").textContent = data.redaction_notes?.length
         ? `自动脱敏：${data.redaction_notes.join("、")}`
         : "未检测到敏感凭据或长数字 UID。";
       el("share-preview-box").textContent = data.preview_text;
-      el("share-confirm-status").textContent = "";
+      el("btn-share-confirm").disabled = false;
       el("share-dialog").showModal();
+      el("btn-share-cancel").focus();
     } catch (err) {
-      showToast(err.message);
+      if (preview === current) {
+        dismissPreview();
+        showToast(err.message);
+      }
+    }
+  }
+
+  async function confirmShare() {
+    const current = preview;
+    if (!current?.token || current.submitted) return;
+    const result = shareResults[current.kind];
+    if (result.revision !== current.revision) return;
+    current.submitted = true;
+    el("btn-share-confirm").disabled = true;
+    // Do not let closing the dialog silently create another delivery while this one is in flight.
+    el(result.button).disabled = true;
+    const status = el("share-confirm-status");
+    status.textContent = "正在发送…";
+    try {
+      const d = await apiFetch("/workspace/api/share/confirm", {
+        method: "POST", signal: AbortSignal.timeout(25000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_token: current.token, idempotency_key: current.key }),
+      });
+      if (d.delivery_status !== "sent") {
+        const err = new Error("服务端没有确认送达。");
+        err.deliveryStatus = d.delivery_status;
+        throw err;
+      }
+      if (preview === current) status.textContent = `已发送至：${d.target_label}`;
+      else showToast("已发送到 QQ 会话");
+    } catch (err) {
+      const notSent = err.deliveryStatus ? err.deliveryStatus === "failed" : SHARE_NOT_SENT.has(err.code);
+      if (notSent && result.revision === current.revision) el(result.button).disabled = !state.shareTargetAvailable;
+      const message = notSent ? `未发送：${err.message}` : "投递结果未确认。请先到 QQ 核实，不要重复发送。";
+      if (preview === current) status.textContent = message;
+      else showToast(message);
     }
   }
 
   async function init() {
+    const revision = ++bindingRevision;
     const data = await apiFetch("/workspace/api/bootstrap");
+    if (bindingRevision !== revision || state.expired) return;
     state.csrf = data.csrf || "";
     state.shareTargetAvailable = Boolean(data.share_target?.available);
     el("session-meta").textContent = `指挥官 ${data.actor_label} ｜ QQ 分享目标：${data.share_target?.label || "无"}`;
-    renderBindSummary(data.binding);
+    state.binding = data.binding;
+    renderBindSummary(state.binding);
+    el("push-current").textContent = state.binding?.bound
+      ? `当前每日汇总：${state.binding.push_enabled ? "开启" : "关闭"}` : "未绑定账号，无法保存每日汇总设置。";
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -140,11 +249,10 @@
       el("bind-poll-status").textContent = "绑定链接已生成（10 分钟有效），请在上方打开并完成扩展提交。";
     });
 
-    el("btn-load-profile")?.addEventListener("click", async () => {
-      el("profile-output").textContent = "正在拉取个人进度…";
-      try {
-        const d = await apiFetch("/workspace/api/profile/load", { method: "POST" });
-        const p = d.profile;
+    el("btn-load-profile")?.addEventListener("click", () => runResult(
+      "profile", "profile-output", "正在拉取个人进度…",
+      () => apiFetch("/workspace/api/profile/load", { method: "POST" }),
+      ({ profile: p }) => {
         const lines = [
           `指挥官：${p.commander_name} (Lv.${p.commander_level ?? "?"})`,
           `队伍总战力：${p.team_combat ?? "?"} ｜ 同步器：Lv.${p.synchro_level ?? "?"} ｜ 前哨基地：Lv.${p.outpost_battle_level ?? "?"}`,
@@ -153,55 +261,16 @@
           `拉取时间：${p.fetched_at}`,
         ];
         if (p.growth_diff) lines.push("", p.growth_diff);
-        state.lastProfileText = lines.join("\n");
-        el("profile-output").textContent = state.lastProfileText;
-        el("btn-share-profile").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("profile-output").textContent = err.message;
-      }
-    });
+        return lines.join("\n");
+      },
+    ));
 
-    el("btn-load-roster")?.addEventListener("click", async () => {
-      const list = el("roster-list");
-      list.textContent = "正在加载已持有角色…";
-      try {
-        const d = await apiFetch("/workspace/api/roster/load", { method: "POST" });
-        el("roster-count").textContent = `共 ${d.count} 名角色`;
-        list.replaceChildren();
-        for (const c of d.characters.slice(0, 60)) {
-          const row = document.createElement("div");
-          row.className = "list-row";
-          row.textContent = `${c.name} | ${c.burst || "?"} | ${c.element || "?"} | 战力 ${c.combat} | LB${c.grade}`;
-          list.append(row);
-        }
-      } catch (err) {
-        list.textContent = err.message;
-      }
-    });
-
-    el("btn-load-card")?.addEventListener("click", async () => {
-      el("card-output").textContent = "查询单卡中…";
-      try {
-        const d = await apiFetch("/workspace/api/character/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: el("char-card-q").value }),
-        });
-        const ch = d.character;
-        el("card-output").textContent = [
-          `${ch.name} (Lv.${ch.level ?? "?"}) | 战力 ${ch.combat ?? "?"}`,
-          ch.skills || "",
-          ...(ch.overload_lines || []),
-        ].join("\n");
-      } catch (err) {
-        el("card-output").textContent = err.message;
-      }
-    });
+    mountRoster(apiFetch);
 
     async function buildSoloRaid(source) {
-      el("sr-output").textContent = "正在编组与调用固定估伤引擎…";
-      try {
-        const d = await apiFetch("/workspace/api/solo-raid/build", {
+      el("sr-trust-badge").textContent = "";
+      return runResult("solo_raid", "sr-output", "正在编组与调用固定估伤引擎…",
+        () => apiFetch("/workspace/api/solo-raid/build", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -210,14 +279,11 @@
             boss_element: el("sr-boss-element")?.value || "",
             save: el("sr-save-plan").checked,
           }),
-        });
-        el("sr-trust-badge").textContent = `引擎校验：${d.version_trust} (verified=${d.version_ok})`;
-        state.lastSoloText = d.text;
-        el("sr-output").textContent = d.text;
-        el("btn-sr-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("sr-output").textContent = err.message;
-      }
+        }), (d) => {
+          el("sr-trust-badge").textContent = `引擎校验：${d.version_trust} (verified=${d.version_ok})`;
+          return d.text;
+        },
+      );
     }
     el("btn-sr-account")?.addEventListener("click", () => buildSoloRaid("account"));
     el("btn-sr-manual")?.addEventListener("click", () => buildSoloRaid("manual"));
@@ -244,20 +310,14 @@
     el("btn-arena-single-web")?.addEventListener("click", () => openArenaMode("single"));
     el("btn-arena-three-web")?.addEventListener("click", () => openArenaMode("three"));
 
-    el("btn-arena-analyze")?.addEventListener("click", async () => {
-      try {
-        const d = await apiFetch("/workspace/api/arena/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lineup: el("arena-lineup").value, owned: true }),
-        });
-        state.lastArenaText = d.text;
-        el("arena-output").textContent = d.text;
-        el("btn-arena-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("arena-output").textContent = err.message;
-      }
-    });
+    el("btn-arena-analyze")?.addEventListener("click", () => runResult(
+      "arena", "arena-output", "正在分析阵容…",
+      () => apiFetch("/workspace/api/arena/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lineup: el("arena-lineup").value, owned: true }),
+      }), (d) => d.text,
+    ));
 
     el("btn-ws-wishlist")?.addEventListener("click", async () => {
       try {
@@ -422,12 +482,13 @@
       }
     });
 
-    el("btn-ws-sync")?.addEventListener("click", async () => {
-      try {
+    el("btn-ws-sync")?.addEventListener("click", () => {
+      el("ws-sync-visual").hidden = true;
+      return runResult("sync", "ws-sync-output", "正在计算升级规划…", () => {
         const hrDust = el("ws-sync-hr-dust")?.value;
         const hrCred = el("ws-sync-hr-cred")?.value;
         const hrData = el("ws-sync-hr-data")?.value;
-        const d = await apiFetch("/workspace/api/tools/sync", {
+        return apiFetch("/workspace/api/tools/sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -458,13 +519,10 @@
             },
           }),
         });
+      }, (d) => {
         renderSyncVisual(d.plan);
-        state.lastSyncText = d.text;
-        el("ws-sync-output").textContent = d.text;
-        el("btn-ws-sync-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("ws-sync-output").textContent = err.message;
-      }
+        return d.text;
+      });
     });
 
     async function runOverloadCompare(simulateFlag) {
@@ -488,55 +546,90 @@
     el("btn-ws-overload")?.addEventListener("click", () => runOverloadCompare(false));
     el("btn-ws-overload-sim")?.addEventListener("click", () => runOverloadCompare(true));
 
-    el("btn-toggle-push-on")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "toggle_push", enabled: true }),
-      });
-      el("settings-output").textContent = `每日汇总已开启 (${d.updated})`;
-    });
-    el("btn-toggle-push-off")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "toggle_push", enabled: false }),
-      });
-      el("settings-output").textContent = `每日汇总已关闭 (${d.updated})`;
-    });
-    el("btn-clear-growth")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear_growth" }),
-      });
-      el("settings-output").textContent = d.message;
+    let saving = false;
+    async function savePush(enabled) {
+      if (saving) return;
+      saving = true;
+      const buttons = [el("btn-toggle-push-on"), el("btn-toggle-push-off")];
+      buttons.forEach((button) => { button.disabled = true; });
+      const output = el("settings-output");
+      el("btn-check-binding").hidden = true;
+      output.textContent = "正在保存每日汇总设置…";
+      try {
+        const d = await apiFetch("/workspace/api/settings", {
+          method: "POST", signal: AbortSignal.timeout(15000),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle_push", enabled }),
+        });
+        if (d.updated !== true || d.push_enabled !== enabled) {
+          output.textContent = "每日汇总未保存。请检查账号绑定后再试。";
+          el("btn-check-binding").hidden = false;
+          return;
+        }
+        bindingRevision += 1;
+        if (state.binding?.bound) {
+          state.binding.push_enabled = enabled;
+          renderBindSummary(state.binding);
+        }
+        el("push-current").textContent = `当前每日汇总：${enabled ? "开启" : "关闭"}`;
+        output.textContent = `已保存：每日汇总${enabled ? "已开启" : "已关闭"}。`;
+      } catch (err) {
+        output.textContent = err.status === 409 ? err.message : `保存结果未确认：${err.message}。请检查状态。`;
+        el("btn-check-binding").hidden = false;
+      } finally {
+        saving = false;
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    }
+    el("btn-toggle-push-on").addEventListener("click", () => savePush(true));
+    el("btn-toggle-push-off").addEventListener("click", () => savePush(false));
+    el("btn-check-binding").addEventListener("click", () => {
+      switchTab("binding");
+      init().catch((err) => { el("bind-summary").textContent = `无法刷新绑定状态：${err.message}`; });
     });
 
-    el("btn-share-profile")?.addEventListener("click", () => openSharePreview("profile", state.lastProfileText));
-    el("btn-sr-share")?.addEventListener("click", () => openSharePreview("solo_raid", state.lastSoloText));
-    el("btn-arena-share")?.addEventListener("click", () => openSharePreview("arena", state.lastArenaText));
-    el("btn-ws-sync-share")?.addEventListener("click", () => openSharePreview("sync", state.lastSyncText));
-    el("btn-share-cancel")?.addEventListener("click", () => el("share-dialog").close());
-    el("btn-share-confirm")?.addEventListener("click", async () => {
-      const status = el("share-confirm-status");
-      status.textContent = "正在发送…";
+    const clearDialog = el("clear-growth-dialog");
+    let clearing = false;
+    el("btn-clear-growth").addEventListener("click", () => {
+      if (clearing || clearDialog.open) return;
+      clearDialog.showModal();
+      el("btn-clear-cancel").focus();
+    });
+    el("btn-clear-cancel").addEventListener("click", () => clearDialog.close());
+    el("btn-clear-confirm").addEventListener("click", async () => {
+      if (!clearDialog.open || clearing) return;
+      clearing = true;
+      el("btn-clear-growth").disabled = true;
+      clearDialog.close();
+      const output = el("clear-growth-status");
+      output.textContent = "正在清空养成历史…";
+      output.focus({ preventScroll: true });
       try {
-        const d = await apiFetch("/workspace/api/share/confirm", {
-          method: "POST",
+        const d = await apiFetch("/workspace/api/settings", {
+          method: "POST", signal: AbortSignal.timeout(20000),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            confirm_token: state.confirmToken,
-            idempotency_key: newKey("share"),
-          }),
+          body: JSON.stringify({ action: "clear_growth", confirm_all: true }),
         });
-        status.textContent = `发送成功：${d.target_label}`;
-        showToast("已发送到 QQ 会话");
-        setTimeout(() => el("share-dialog").close(), 900);
+        output.textContent = d.message;
       } catch (err) {
-        status.textContent = err.message;
+        output.textContent = `未确认全部清空：${err.message}。请先核对记录，不会自动重试。`;
+      } finally {
+        invalidateResult("profile");
+        el("profile-output").textContent = "历史记录可能已更新，请重新读取进度。";
+        clearing = false;
+        el("btn-clear-growth").disabled = false;
       }
     });
+
+    for (const [kind, result] of Object.entries(shareResults)) {
+      el(result.button).addEventListener("click", () => openSharePreview(kind));
+    }
+    el("btn-share-cancel").addEventListener("click", dismissPreview);
+    el("share-dialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      dismissPreview();
+    });
+    el("btn-share-confirm").addEventListener("click", confirmShare);
 
     init().catch((err) => {
       el("session-meta").textContent = err.message;

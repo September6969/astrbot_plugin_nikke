@@ -248,7 +248,7 @@ class WorkspaceWebService:
 
     async def static(self, request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if name not in {"workspace.css", "workspace.js", "claim.js"}:
+        if name not in {"workspace.css", "workspace.js", "roster.js", "claim.js"}:
             raise web.HTTPNotFound()
         content_type = "text/javascript" if name.endswith(".js") else "text/css"
         return web.Response(
@@ -1016,12 +1016,31 @@ class WorkspaceWebService:
         assert body is not None
         action = str(body.get("action", "")).strip()
         if action == "toggle_push":
-            enabled = bool(body.get("enabled", True))
-            updated = self.store.set_push(session.actor_id, enabled)
-            return web.json_response({"ok": True, "push_enabled": enabled, "updated": bool(updated)})
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return portal_error("INVALID_PUSH_SETTING", "请选择开启或关闭每日汇总。", status=400)
+            if not self.store.set_push(session.actor_id, enabled):
+                return portal_error(
+                    "PUSH_NOT_SAVED", "每日汇总未保存：当前没有可更新的绑定账号。",
+                    status=409, updated=False,
+                )
+            return web.json_response({"ok": True, "push_enabled": enabled, "updated": True})
         if action == "clear_growth" and self.toolbox is not None:
-            self.toolbox.growth.clear(session.actor_id)
-            self.toolbox.roster_growth.clear(session.actor_id)
+            if body.get("confirm_all") is not True:
+                return portal_error("CLEAR_CONFIRM_REQUIRED", "请先确认清空所有身份的养成历史。", status=400)
+            # The two history stores clear independently; do not report success after a partial write.
+            try:
+                self.toolbox.growth.clear(session.actor_id)
+            except Exception:
+                return portal_error(
+                    "CLEAR_INCOMPLETE", "个人进度历史未全部确认清空，未开始清理角色练度历史。", status=500,
+                )
+            try:
+                self.toolbox.roster_growth.clear(session.actor_id)
+            except Exception:
+                return portal_error(
+                    "CLEAR_INCOMPLETE", "个人进度历史已清空，角色练度历史未全部确认清空。", status=500,
+                )
             return web.json_response({"ok": True, "message": "已清除本人全部养成历史快照。"})
         if action == "feeds" and self.toolbox is not None:
             op = str(body.get("op", "状态")).strip()
