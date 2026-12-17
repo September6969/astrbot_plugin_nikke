@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlaBlaLink 请求可跨越网络适配层传递的错误类型。"""
 
-from astrbot_plugin_nikke.features.account.errors import CredentialExpiredError
+# AstrBot 以宿主包名加载插件；凭据失效的生产者与捕获方必须引用同一个类型。
+from ...features.account.errors import CredentialExpiredError
 from astrbot_plugin_nikke.features.daily.errors import UnknownAfterActionError
 
 

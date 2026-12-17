@@ -129,32 +129,8 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             ["core/lifecycle/coordinator.py"],
         )
 
-        container = ast.parse(
-            (package / "core" / "container.py").read_text(encoding="utf-8")
-        )
-        container_calls = [
-            node
-            for node in ast.walk(container)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        ]
-        feedback_call = next(
-            node for node in container_calls if node.func.id == "create_feedback_manager"
-        )
-        self.assertEqual(len(feedback_call.args), 1)
-        self.assertIsInstance(feedback_call.args[0], ast.Name)
-        self.assertEqual(feedback_call.args[0].id, "runtime_coordinator")
-        voice_call = next(
-            node for node in container_calls if node.func.id == "create_voice_application"
-        )
-        task_factory = next(
-            keyword.value
-            for keyword in voice_call.keywords
-            if keyword.arg == "task_factory"
-        )
-        self.assertIsInstance(task_factory, ast.Attribute)
-        self.assertEqual(task_factory.attr, "create_task")
-        self.assertEqual(task_factory.value.id, "runtime_coordinator")
-
+        # 真实绑定到同一任务所有者，由测试启动实际插件并检查各消费者的回调。
+        # 此处保留全仓不绕过协调器、各专用 provider 负责唯一构造者的静态门禁。
         provider_root = package / "core" / "providers"
         managed_constructors = {}
         for path in provider_root.glob("*.py"):

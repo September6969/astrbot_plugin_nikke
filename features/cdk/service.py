@@ -17,9 +17,9 @@ import logging
 import re
 from typing import Any
 
+from ..account.errors import CredentialExpiredError
 from .models import CdkBatchResult, CdkRedeemResult
 from .ports import CdkGateway, CdkRunStore
-from astrbot_plugin_nikke.features.account.errors import CredentialExpiredError
 
 logger = logging.getLogger("nikke.cdk")
 

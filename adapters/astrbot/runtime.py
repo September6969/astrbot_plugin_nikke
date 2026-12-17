@@ -187,7 +187,7 @@ class AstrBotRuntimeAdapter:
     async def _initialize_services(self) -> None:
         await self._best_effort(
             "浏览器扩展打包跳过",
-            asyncio.to_thread(self._pack_extension),
+            self._coordinator.run_blocking("extension_pack", self._pack_extension),
             level="warning",
         )
         await self._best_effort(
@@ -219,11 +219,14 @@ class AstrBotRuntimeAdapter:
             self._sync_character_directory(),
             self._best_effort(
                 "L2D 索引同步失败",
-                asyncio.to_thread(db.get_l2d_index, allow_remote=True),
+                self._coordinator.run_blocking("l2d_index", db.get_l2d_index, allow_remote=True),
             ),
             self._best_effort(
                 "L2D 文件树同步失败",
-                asyncio.to_thread(db.get_l2d_file_tree, allow_remote=True, deadline=time.monotonic() + 20),
+                self._coordinator.run_blocking(
+                    "l2d_file_tree", db.get_l2d_file_tree,
+                    allow_remote=True, deadline=time.monotonic() + 20,
+                ),
             ),
         )
 

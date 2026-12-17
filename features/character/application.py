@@ -14,8 +14,8 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from astrbot_plugin_nikke.core.lifecycle.coordinator import RuntimeCoordinator
 from astrbot_plugin_nikke.core.privacy import safe_exception_message
-from astrbot_plugin_nikke.features.account.errors import CredentialExpiredError
 from astrbot_plugin_nikke.features.account.identity import AccountIdentity, canonical_account_identity
+from ..account.errors import CredentialExpiredError
 from .models import CharacterCardData, CharacterCardRequest, CharacterCardResult
 from .research_levels import map_research_levels
 from .roster_ranking import select_top_codes, stable_name_code
