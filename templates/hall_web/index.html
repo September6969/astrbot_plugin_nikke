@@ -12,42 +12,42 @@
     <div class="brand">
       <span class="badge">NIKKE · 公共功能大厅</span>
       <h1>功能导航与公开工具台</h1>
-      <p class="subtitle">无需登录，绝不读取个人账号与练度。涉及绑定或个人数据请回到 QQ 发送 <code>/妮姬 工作台</code>。</p>
+      <p class="subtitle">无需登录，绝不读取个人账号与练度。涉及绑定或个人数据，请在 QQ 私聊机器人发送 <code>/妮姬 工作台</code>。</p>
     </div>
     <div id="group-ctx-banner" class="ctx-banner muted">匿名浏览模式（从 QQ 群发送 <code>/妮姬 大厅</code> 打开可启用群聊反馈）</div>
   </header>
 
   <nav class="tabs" role="tablist" aria-label="公共大厅栏目">
-    <button class="tab active" data-tab="overview" role="tab" aria-selected="true">功能目录与口令</button>
-    <button class="tab" data-tab="calendar" role="tab" aria-selected="false">日程与卡池</button>
-    <button class="tab" data-tab="tarot" role="tab" aria-selected="false">塔罗占卜</button>
-    <button class="tab" data-tab="guides" role="tab" aria-selected="false">攻略与塔层</button>
-    <button class="tab" data-tab="announcements" role="tab" aria-selected="false">官方公告</button>
-    <button class="tab" data-tab="tools" role="tab" aria-selected="false">公开养成工具</button>
+    <button class="tab active" id="nav-overview" data-tab="overview" aria-controls="tab-overview" tabindex="0" role="tab" aria-selected="true">功能目录与口令</button>
+    <button class="tab" id="nav-calendar" data-tab="calendar" aria-controls="tab-calendar" tabindex="-1" role="tab" aria-selected="false">日程与卡池</button>
+    <button class="tab" id="nav-tarot" data-tab="tarot" aria-controls="tab-tarot" tabindex="-1" role="tab" aria-selected="false">塔罗占卜</button>
+    <button class="tab" id="nav-guides" data-tab="guides" aria-controls="tab-guides" tabindex="-1" role="tab" aria-selected="false">攻略与塔层</button>
+    <button class="tab" id="nav-announcements" data-tab="announcements" aria-controls="tab-announcements" tabindex="-1" role="tab" aria-selected="false">官方公告</button>
+    <button class="tab" id="nav-tools" data-tab="tools" aria-controls="tab-tools" tabindex="-1" role="tab" aria-selected="false">公开养成工具</button>
   </nav>
 
   <main class="container">
-    <section id="tab-overview" class="tab-panel active">
+    <section id="tab-overview" role="tabpanel" aria-labelledby="nav-overview" class="tab-panel active">
       <div class="panel-head">
         <h2>全量功能目录</h2>
         <div class="filters">
-          <input id="catalog-search" type="search" placeholder="搜索功能名、说明或口令…" autocomplete="off">
-          <select id="catalog-entry-filter">
+          <input id="catalog-search" aria-label="搜索功能或口令" type="search" placeholder="搜索功能名、说明或口令…" autocomplete="off">
+          <select id="catalog-entry-filter" aria-label="筛选入口类型">
             <option value="all">全部公开项</option>
             <option value="hall">大厅直接可用</option>
             <option value="both">大厅 / QQ 通用</option>
           </select>
         </div>
       </div>
-      <div id="catalog-list" class="card-grid">正在加载目录…</div>
+      <div id="catalog-list" tabindex="-1" aria-live="polite" class="card-grid">正在加载目录…</div>
     </section>
 
-    <section id="tab-calendar" class="tab-panel">
+    <section id="tab-calendar" role="tabpanel" aria-labelledby="nav-calendar" class="tab-panel">
       <div class="card">
         <div class="panel-head">
           <h2>近期活动日程</h2>
           <div class="actions">
-            <select id="calendar-horizon">
+            <select id="calendar-horizon" aria-label="日程时间范围">
               <option value="7">未来 7 天</option>
               <option value="14" selected>未来 14 天</option>
               <option value="30">未来 30 天</option>
@@ -57,13 +57,13 @@
           </div>
         </div>
         <div id="calendar-feedback-status" class="status-line"></div>
-        <div id="calendar-items" class="list-box">点击刷新读取本地冻结日程快照。</div>
+        <div id="calendar-items" tabindex="-1" aria-live="polite" class="list-box">点击刷新读取本地冻结日程快照。</div>
       </div>
       <div class="card">
         <div class="panel-head">
           <h2>卡池 / 活动 / 皮肤 / 突袭分类板</h2>
           <div class="actions">
-            <select id="gacha-group">
+            <select id="gacha-group" aria-label="分类板类型">
               <option value="">全部分类</option>
               <option value="卡池">卡池</option>
               <option value="活动">活动</option>
@@ -73,11 +73,11 @@
             <button id="btn-load-gacha" class="btn">查看分类板</button>
           </div>
         </div>
-        <pre id="gacha-output" class="pre-box">点击查看分类板…</pre>
+        <pre id="gacha-output" tabindex="-1" aria-live="polite" class="pre-box">点击查看分类板…</pre>
       </div>
     </section>
 
-    <section id="tab-tarot" class="tab-panel">
+    <section id="tab-tarot" role="tabpanel" aria-labelledby="nav-tarot" class="tab-panel">
       <div class="card">
         <div class="panel-head">
           <h2>NIKKE 随机塔罗占卜</h2>
@@ -89,75 +89,75 @@
         </div>
         <div id="tarot-feedback-status" class="status-line"></div>
         <div id="tarot-cards" class="tarot-grid"></div>
-        <pre id="tarot-output" class="pre-box">点击上方按钮抽取塔罗牌…</pre>
+        <pre id="tarot-output" tabindex="-1" aria-live="polite" class="pre-box">点击上方按钮抽取塔罗牌…</pre>
       </div>
     </section>
 
-    <section id="tab-guides" class="tab-panel">
+    <section id="tab-guides" role="tabpanel" aria-labelledby="nav-guides" class="tab-panel">
       <div class="card">
         <h2>常用一图流攻略</h2>
         <div id="guide-categories" class="pill-row"></div>
-        <div id="guide-output" class="list-box">选择分类查看已登记的攻略与链接。</div>
+        <div id="guide-output" tabindex="-1" aria-live="polite" class="list-box">选择分类查看已登记的攻略与链接。</div>
       </div>
       <div class="card">
         <h2>无限之塔 / 企业塔速查</h2>
-        <div class="inline-form">
-          <input id="tower-name" type="text" value="无限塔" placeholder="无限塔 / 极乐净土 / 米西利斯 / 泰特拉 / 朝圣者">
-          <input id="tower-floor" type="text" value="100" placeholder="楼层">
+        <form class="inline-form">
+          <input id="tower-name" aria-label="塔名" type="text" value="无限塔" placeholder="无限塔 / 极乐净土 / 米西利斯 / 泰特拉 / 朝圣者">
+          <input id="tower-floor" aria-label="楼层" type="text" value="100" placeholder="楼层">
           <button id="btn-tower-query" class="btn primary">查询楼层</button>
-        </div>
-        <pre id="tower-output" class="pre-box"></pre>
+        </form>
+        <pre id="tower-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
     </section>
 
-    <section id="tab-announcements" class="tab-panel">
+    <section id="tab-announcements" role="tabpanel" aria-labelledby="nav-announcements" class="tab-panel">
       <div class="card">
         <div class="panel-head">
           <h2>官方公告检索</h2>
-          <div class="inline-form">
-            <input id="ann-locale" type="text" class="w-compact" placeholder="语言 (如 en / zh-TW)">
-            <input id="ann-query" type="text" placeholder="关键词">
+          <form class="inline-form">
+            <input id="ann-locale" aria-label="公告语言" type="text" class="w-compact" placeholder="语言 (如 en / zh-TW)">
+            <input id="ann-query" aria-label="公告关键词" type="text" placeholder="关键词">
             <button id="btn-load-ann" class="btn primary">检索</button>
-          </div>
+          </form>
         </div>
-        <pre id="ann-output" class="pre-box">点击检索读取当前已缓存的官方公告…</pre>
+        <pre id="ann-output" tabindex="-1" aria-live="polite" class="pre-box">点击检索读取当前已缓存的官方公告…</pre>
       </div>
       <div class="card">
         <div class="panel-head">
           <h2>本命人气榜 Top 10</h2>
           <button id="btn-load-ranking" class="btn">刷新榜单</button>
         </div>
-        <pre id="ranking-output" class="pre-box"></pre>
+        <pre id="ranking-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
     </section>
 
-    <section id="tab-tools" class="tab-panel">
+    <section id="tab-tools" role="tabpanel" aria-labelledby="nav-tools" class="tab-panel">
       <div class="card">
         <h2>公开角色资料速查</h2>
-        <div class="inline-form">
-          <input id="char-query" type="text" placeholder="角色名或别名（如 红莲 / Rapi）">
+        <form class="inline-form">
+          <input id="char-query" aria-label="角色名或别名" type="text" placeholder="角色名或别名（如 红莲 / Rapi）">
           <button id="btn-char-query" class="btn primary">查询资料</button>
-        </div>
-        <div id="char-output" class="list-box"></div>
+        </form>
+        <div id="char-output" tabindex="-1" aria-live="polite" class="list-box"></div>
       </div>
 
       <div id="card-counsel" class="card" hidden>
         <h2>咨询答案检索</h2>
-        <div class="inline-form">
-          <input id="counsel-char" type="text" placeholder="角色名（如 拉毗）">
-          <input id="counsel-kw" type="text" placeholder="问题关键词（可选）">
+        <form class="inline-form">
+          <input id="counsel-char" aria-label="咨询角色名" type="text" placeholder="角色名（如 拉毗）">
+          <input id="counsel-kw" aria-label="咨询关键词" type="text" placeholder="问题关键词（可选）">
           <button id="btn-counsel" class="btn primary">检索</button>
-        </div>
-        <pre id="counsel-output" class="pre-box"></pre>
+        </form>
+        <pre id="counsel-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
 
       <div class="card">
         <h2>超限角色词条推荐速查</h2>
-        <div class="inline-form">
-          <input id="ol-char-q" type="text" placeholder="角色名或别名（如 爱丽丝 / 小红帽 / 普丽瓦蒂）">
-          <button id="btn-ol-rec" class="btn primary" type="button">查询推荐词条</button>
-        </div>
-        <pre id="ol-rec-output" class="pre-box"></pre>
+        <form class="inline-form">
+          <input id="ol-char-q" aria-label="推荐词条的角色名" type="text" placeholder="角色名或别名（如 爱丽丝 / 小红帽 / 普丽瓦蒂）">
+          <button id="btn-ol-rec" class="btn primary" type="submit">查询推荐词条</button>
+        </form>
+        <pre id="ol-rec-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
 
       <div class="card">
@@ -220,25 +220,25 @@
           <div id="sync-kpi" class="kpi-grid"></div>
           <div id="sync-cards" class="res-grid"></div>
         </div>
-        <pre id="sync-output" class="pre-box"></pre>
+        <pre id="sync-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
 
       <div class="card">
         <h2>愿望单建议 & 超限洗词条模拟</h2>
-        <div class="inline-form">
-          <select id="wl-strategy">
+        <form class="inline-form">
+          <select id="wl-strategy" aria-label="愿望单策略">
             <option value="balanced">均衡</option>
             <option value="collection">收集</option>
             <option value="investment">养成</option>
           </select>
-          <input id="wl-owned" type="text" placeholder="已持有角色:星级，如 拉毗:2,迪塞尔:0">
+          <input id="wl-owned" aria-label="已持有角色及星级" type="text" placeholder="已持有角色:星级，如 拉毗:2,迪塞尔:0">
           <button id="btn-wishlist" class="btn primary">生成愿望单</button>
-        </div>
-        <pre id="wl-output" class="pre-box"></pre>
+        </form>
+        <pre id="wl-output" tabindex="-1" aria-live="polite" class="pre-box"></pre>
       </div>
     </section>
   </main>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" role="status" class="toast" hidden></div>
 </body>
 </html>
