@@ -104,6 +104,22 @@ def test_five_teams_are_unique_and_chain_valid() -> None:
     assert len(duplicated_codes) == len(set(duplicated_codes)) == 25
 
 
+def test_reserve_wildcard_for_fifth_core_before_distributing_fillers() -> None:
+    """早队的补位不能消耗下一队唯一可用定位；首选和替补各有稳定顺序。"""
+    pool = [
+        *(Member(f"b1-{i:02}", f"B1-{i}", "Step1") for i in range(12)),
+        *(Member(f"b2-{i:02}", f"B2-{i}", "Step2") for i in range(4)),
+        *(Member(f"b3-{i:02}", f"B3-{i}", "Step3") for i in range(12)),
+        Member("all", "全阶段", "AllStep"),
+    ]
+    plan = build_five_teams(iter(reversed(pool)))
+    assert plan.chain_ok and all(len(team.members) == 5 for team in plan.teams)
+    assert [member.name_code for member in plan.teams[-1].members[:3]] == ["b1-04", "all", "b3-04"]
+    assert [member.name_code for member in plan.teams[0].members[3:]] == ["b3-05", "b3-06"]
+    assert [member.name_code for member in plan.unused] == ["b1-08", "b1-09", "b1-10", "b1-11"]
+    assert plan == build_five_teams(iter(pool))
+
+
 def test_short_roster_reports_missing_roles_and_chain_gaps() -> None:
     shortage = tuple(roster()[:7])
     plan = build_five_teams(shortage)
