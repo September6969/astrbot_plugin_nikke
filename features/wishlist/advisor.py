@@ -351,6 +351,68 @@ def _index_rows(rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Mapping[st
     return by_code, name_to_code
 
 
+def _score_candidate(
+    *,
+    selected: str,
+    corp: str,
+    burst: str,
+    is_owned: bool,
+    limit_break: int,
+    wall_reached: bool,
+    missing_roles: tuple[str, ...],
+) -> tuple[int, list[str]]:
+    """为已通过准入的候选计分，并按加减分顺序记录理由。"""
+    score = 40
+    reasons: list[str] = []
+
+    if corp == "PILGRIM":
+        reasons.append("朝圣/超限抽中率低，建议常驻占格")
+
+    if not wall_reached:
+        if selected == "collection":
+            if not is_owned and burst in {"Step1", "Step2"}:
+                score += 12
+                reasons.append("补 B1/B2 功能位")
+        elif selected == "balanced":
+            if is_owned and 1 <= limit_break < 3:
+                score += 42 if limit_break == 2 else 30
+                reasons.append(f"破 160 优先：{limit_break} 星补到 3 星")
+            elif not is_owned and burst in {"Step1", "Step2"}:
+                score += 10
+                reasons.append("补 B1/B2 功能位")
+        else:
+            if is_owned and limit_break < 3:
+                score += 44 if limit_break == 2 else (36 if limit_break == 1 else 28)
+                reasons.append("破 160 优先：冲既有 SSR 3 星")
+            elif not is_owned and burst in {"Step1", "Step2"}:
+                score += 8
+                reasons.append("补 B1/B2 功能位")
+
+    if not is_owned:
+        score += 25 if selected in {"collection", "balanced"} else 6
+        reasons.append("尚未拥有")
+    else:
+        reasons.append(f"已有 {limit_break} 星" if limit_break else "已有 0 星")
+        if selected == "investment" and limit_break < 3:
+            score += 16
+            reasons.append("可继续升星提上限")
+        if limit_break >= 3:
+            score -= 18
+            reasons.append("已满 3 星，后续可换下")
+
+    if burst == "Step1" and "B1" in missing_roles:
+        score += 15
+        reasons.append("缺 B1 位可补")
+    elif burst == "Step2" and "B2" in missing_roles:
+        score += 15
+        reasons.append("缺 B2 位可补")
+    elif burst == "Step3" and "B3" in missing_roles:
+        score += 10
+        reasons.append("缺 B3 输出可补")
+
+    return score, reasons
+
+
 def recommend(
     rows: Sequence[Mapping[str, Any]],
     owned: Iterable[OwnedCharacter | Mapping[str, Any]] = (),
@@ -469,53 +531,15 @@ def recommend(
         character = owned_by_code.get(code)
         is_owned = character is not None
         limit_break = character.limit_break if character else 0
-        score = 40
-        reasons: list[str] = []
-
-        if corp == "PILGRIM":
-            reasons.append("朝圣/超限抽中率低，建议常驻占格")
-
-        if not wall_reached:
-            if selected == "collection":
-                if not is_owned and burst in {"Step1", "Step2"}:
-                    score += 12
-                    reasons.append("补 B1/B2 功能位")
-            elif selected == "balanced":
-                if is_owned and 1 <= limit_break < 3:
-                    score += 42 if limit_break == 2 else 30
-                    reasons.append(f"破 160 优先：{limit_break} 星补到 3 星")
-                elif not is_owned and burst in {"Step1", "Step2"}:
-                    score += 10
-                    reasons.append("补 B1/B2 功能位")
-            else:
-                if is_owned and limit_break < 3:
-                    score += 44 if limit_break == 2 else (36 if limit_break == 1 else 28)
-                    reasons.append("破 160 优先：冲既有 SSR 3 星")
-                elif not is_owned and burst in {"Step1", "Step2"}:
-                    score += 8
-                    reasons.append("补 B1/B2 功能位")
-
-        if not is_owned:
-            score += 25 if selected in {"collection", "balanced"} else 6
-            reasons.append("尚未拥有")
-        else:
-            reasons.append(f"已有 {limit_break} 星" if limit_break else "已有 0 星")
-            if selected == "investment" and limit_break < 3:
-                score += 16
-                reasons.append("可继续升星提上限")
-            if limit_break >= 3:
-                score -= 18
-                reasons.append("已满 3 星，后续可换下")
-
-        if burst == "Step1" and "B1" in missing_roles:
-            score += 15
-            reasons.append("缺 B1 位可补")
-        elif burst == "Step2" and "B2" in missing_roles:
-            score += 15
-            reasons.append("缺 B2 位可补")
-        elif burst == "Step3" and "B3" in missing_roles:
-            score += 10
-            reasons.append("缺 B3 输出可补")
+        score, reasons = _score_candidate(
+            selected=selected,
+            corp=corp,
+            burst=burst,
+            is_owned=is_owned,
+            limit_break=limit_break,
+            wall_reached=wall_reached,
+            missing_roles=missing_roles,
+        )
 
         scored.append(
             Candidate(
