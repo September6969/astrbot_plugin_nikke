@@ -33,11 +33,7 @@ from ...features.overload_advice.advisor import (
     render_character_recommendation,
     simulate,
 )
-from ...features.sync.calculator import (
-    SyncLevelInputError,
-    plan_sync_from_inputs,
-    render_sync_plan,
-)
+from ...features.sync.calculator import SyncLevelInputError, SyncPlanner
 from ...features.tarot.models import DrawnTarotCard, TarotReading
 from ...features.web_portal import HallContextSession, PortalSessionStore
 from ...features.wishlist.advisor import (
@@ -56,6 +52,7 @@ from .portal_security import (
     portal_error,
     read_json_object,
 )
+from .sync_api import sync_request_from_body, sync_response_payload, sync_tables_from
 
 HALL_COOKIE = "__Secure-nikke_hall_ctx"
 HALL_CSRF_HEADER = "X-Hall-CSRF"
@@ -87,6 +84,7 @@ class HallWebService:
         grid_resolver: Any = None,
         template_root: Path | None = None,
         clock: Callable[[], datetime] | None = None,
+        sync_planner: SyncPlanner | None = None,
     ) -> None:
         self.site_origin = str(site_origin).rstrip("/")
         self.sessions = sessions
@@ -98,6 +96,7 @@ class HallWebService:
         self.tower = tower
         self.tarot = tarot
         self.toolbox = toolbox
+        self._sync_planner = sync_planner
         self.grid_resolver = grid_resolver
         self.template_root = (
             Path(template_root) if template_root else _DEFAULT_TEMPLATE_ROOT
@@ -558,36 +557,12 @@ class HallWebService:
         if err is not None:
             return err
         assert body is not None
-        table = getattr(self.toolbox, "sync_table", None) if self.toolbox else None
-        outpost_table = getattr(self.toolbox, "outpost_table", None) if self.toolbox else None
-        manual_costs = body.get("manual_costs")
+        planner = self._sync_planner or sync_tables_from(self.toolbox if self.toolbox else None)
         try:
-            plan, outpost_meta = plan_sync_from_inputs(
-                current=body.get("current", ""),
-                target=body.get("target", ""),
-                inventory=body.get("inventory") if isinstance(body.get("inventory"), Mapping) else {},
-                production=body.get("production") if isinstance(body.get("production"), Mapping) else None,
-                outpost_level=body.get("outpost_level"),
-                academy_boosts=body.get("academy_boosts") if isinstance(body.get("academy_boosts"), Mapping) else None,
-                hourly_override=body.get("hourly_override") if isinstance(body.get("hourly_override"), Mapping) else None,
-                cases=body.get("cases") if isinstance(body.get("cases"), Mapping) else None,
-                wipeout_count=body.get("wipeout_count", 1),
-                extra_daily=body.get("extra_daily") if isinstance(body.get("extra_daily"), Mapping) else None,
-                manual_costs=manual_costs if isinstance(manual_costs, Mapping) else None,
-                table=table,
-                outpost_table=outpost_table,
-                today=self._clock().date(),
-            )
+            result = planner.plan(sync_request_from_body(body), today=self._clock().date())
         except SyncLevelInputError as exc:
             return portal_error("INVALID_SYNC_INPUT", str(exc), status=400)
-        return web.json_response(
-            {
-                "ok": True,
-                "plan": plan.to_dict(),
-                "outpost": outpost_meta,
-                "text": render_sync_plan(plan),
-            }
-        )
+        return web.json_response(sync_response_payload(result))
 
     async def api_wishlist(self, request: web.Request) -> web.Response:
         body, err = await read_json_object(request)

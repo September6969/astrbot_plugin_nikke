@@ -47,12 +47,7 @@ from ...features.solo_raid.builder import (
     render_plan,
 )
 from ...features.solo_raid.seasons import season_status
-from ...features.sync.calculator import (
-    SyncLevelInputError,
-    plan_sync_from_inputs,
-    render_sync_plan,
-)
-from ...features.sync.outpost import extract_account_sync_context
+from ...features.sync.calculator import SyncLevelInputError, SyncPlanner
 from ...features.web_portal import (
     PortalSessionStore,
     WorkspaceSession,
@@ -76,6 +71,7 @@ from .portal_security import (
     portal_error,
     read_json_object,
 )
+from .sync_api import sync_request_from_body, sync_response_payload, sync_tables_from
 
 WORKSPACE_COOKIE = "__Secure-nikke_workspace"
 WORKSPACE_CSRF_HEADER = "X-Workspace-CSRF"
@@ -107,6 +103,7 @@ class WorkspaceWebService:
         directory_provider: Callable[[], Any] | None = None,
         template_root: Path | None = None,
         clock: Callable[[], datetime] | None = None,
+        sync_planner: SyncPlanner | None = None,
     ) -> None:
         self.site_origin = str(site_origin).rstrip("/")
         self.sessions = sessions
@@ -116,6 +113,7 @@ class WorkspaceWebService:
         self.profile_application = profile_application
         self.character_application = character_application
         self.toolbox = toolbox
+        self._sync_planner = sync_planner
         self.arena_application = arena_application
         self.arena_web = arena_web
         self.voice_application = voice_application
@@ -773,9 +771,8 @@ class WorkspaceWebService:
                 }
             )
         profile = await self.toolbox.profile_loader(account)
-        table = getattr(self.toolbox, "sync_table", None)
-        outpost_table = getattr(self.toolbox, "outpost_table", None)
-        ctx = extract_account_sync_context(profile, outpost_table, table)
+        planner = self._sync_planner or sync_tables_from(self.toolbox)
+        ctx = planner.account_context(profile)
         suggested = ((ctx.synchro_level // 10) + 1) * 10 if ctx.synchro_level else 220
         if ctx.synchro_level and suggested <= ctx.synchro_level:
             suggested = ctx.synchro_level + 10
@@ -808,55 +805,20 @@ class WorkspaceWebService:
         if err is not None:
             return err
         assert body is not None
-        table = getattr(self.toolbox, "sync_table", None) if self.toolbox else None
-        outpost_table = getattr(self.toolbox, "outpost_table", None) if self.toolbox else None
-        current = body.get("current", "")
-        inventory = body.get("inventory")
-        outpost_level = body.get("outpost_level")
-        academy_boosts = body.get("academy_boosts")
-        academy_class = body.get("academy_class")
+        planner = self._sync_planner or sync_tables_from(self.toolbox if self.toolbox else None)
+        snapshot = None
         if body.get("use_account"):
             account = self.store.get_account(session.actor_id, with_cookie=True)
             if not account or self.toolbox is None or self.toolbox.profile_loader is None:
                 return portal_error("NOT_BOUND", "尚未绑定账号", status=400)
             profile = await self.toolbox.profile_loader(account)
-            ctx = extract_account_sync_context(profile, outpost_table, table)
-            if current in (None, "") and ctx.synchro_level is not None:
-                current = ctx.synchro_level
-            if not inventory:
-                inventory = ctx.inventory
-            if outpost_level in (None, "") and ctx.outpost_level is not None:
-                outpost_level = ctx.outpost_level
-            if academy_boosts is None and academy_class in (None, ""):
-                academy_class = ctx.academy_class
+            snapshot = planner.account_context(profile)
         try:
-            plan, outpost_meta = plan_sync_from_inputs(
-                current=current,
-                target=body.get("target", ""),
-                inventory=inventory if isinstance(inventory, Mapping) else {},
-                production=body.get("production") if isinstance(body.get("production"), Mapping) else None,
-                outpost_level=outpost_level,
-                academy_boosts=academy_boosts if isinstance(academy_boosts, Mapping) else None,
-                academy_class=academy_class,
-                hourly_override=body.get("hourly_override") if isinstance(body.get("hourly_override"), Mapping) else None,
-                cases=body.get("cases") if isinstance(body.get("cases"), Mapping) else None,
-                wipeout_count=body.get("wipeout_count", 1),
-                extra_daily=body.get("extra_daily") if isinstance(body.get("extra_daily"), Mapping) else None,
-                manual_costs=body.get("manual_costs") if isinstance(body.get("manual_costs"), Mapping) else None,
-                table=table,
-                outpost_table=outpost_table,
-                today=self._clock().date(),
-            )
+            parsed = sync_request_from_body(body, allow_academy_class=True, account=snapshot)
+            result = planner.plan(parsed, today=self._clock().date())
         except SyncLevelInputError as exc:
             return portal_error("INVALID_SYNC_INPUT", str(exc), status=400)
-        return web.json_response(
-            {
-                "ok": True,
-                "plan": plan.to_dict(),
-                "outpost": outpost_meta,
-                "text": render_sync_plan(plan),
-            }
-        )
+        return web.json_response(sync_response_payload(result))
 
     def _match_character_overload(self, query: str):
         characters = (getattr(self.toolbox, "overload_character_targets", None) or {}) if self.toolbox else {}
