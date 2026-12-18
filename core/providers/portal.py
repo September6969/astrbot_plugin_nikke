@@ -9,6 +9,7 @@ from typing import Any, Callable, Mapping
 from ...features.web_portal import PortalSessionStore
 from ...integrations.web.hall_service import HallWebService
 from ...integrations.web.portal_bridge import PortalHostBridge
+from ...integrations.web.sync_api import sync_tables_from
 from ...integrations.web.workspace_service import WorkspaceWebService
 
 
@@ -58,6 +59,7 @@ def create_portal_resources(
 ) -> PortalResources:
     sessions = PortalSessionStore()
     bridge = PortalHostBridge()
+    sync_planner = sync_tables_from(toolbox if toolbox else None)
     flags = lambda: {
         "enable_arena": config.get("enable_arena") is True,
         "arena_web_enabled": config.get("arena_web_enabled") is True,
@@ -77,6 +79,7 @@ def create_portal_resources(
         tower=tower,
         tarot=tarot,
         toolbox=toolbox,
+        sync_planner=sync_planner,
         grid_resolver=grid_resolver,
         clock=clock,
     )
@@ -89,6 +92,7 @@ def create_portal_resources(
         profile_application=profile_application,
         character_application=character_application,
         toolbox=toolbox,
+        sync_planner=sync_planner,
         arena_application=arena_application,
         arena_web=arena_web,
         voice_application=voice_application,

@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, TypedDict
 
 from .cost_table import RESOURCES, RESOURCE_LABELS, SyncCostTable, SyncCostTableError
 from .outpost import (
@@ -14,6 +14,7 @@ from .outpost import (
     OutpostRateTable,
     calculate_case_yields,
     calculate_daily_production,
+    extract_account_sync_context,
     infer_academy_boosts,
 )
 
@@ -101,6 +102,56 @@ class SyncLevelPlan:
             "next_level_missing": dict(self.next_level_missing) if self.next_level_missing is not None else None,
             "rate_note": self.rate_note,
         }
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SyncRequest:
+    """前哨/资源箱规划的值对象；字段按原计算顺序校验。"""
+
+    current: object
+    target: object
+    inventory: Mapping[str, Any] | None
+    production: Mapping[str, Any] | None = None
+    outpost_level: object = None
+    academy_boosts: Mapping[str, Any] | None = None
+    academy_class: object = None
+    hourly_override: Mapping[str, Any] | None = None
+    cases: Mapping[str, Any] | None = None
+    wipeout_count: object = 1
+    extra_daily: Mapping[str, Any] | None = None
+    manual_costs: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DirectSyncRequest:
+    """显式日产模式，不再派生前哨、资源箱与直接库存统计。"""
+
+    current: object
+    target: object
+    inventory: Mapping[str, Any]
+    production: Mapping[str, Any]
+    manual_costs: Mapping[str, Any] | None = None
+
+
+class SyncOutpostDetails(TypedDict):
+    outpost_level: int
+    hourly: dict[str, float]
+    base_daily: dict[str, float]
+    academy_boosts: dict[str, float]
+    academy_note: str
+    estimated_above_400: bool
+    rate_note: str
+    case_hours: dict[str, int]
+    case_yields: dict[str, int]
+    wipeout_count: int
+    extra_daily: dict[str, float]
+    total_daily: dict[str, float]
+
+
+@dataclass(frozen=True, slots=True)
+class SyncResult:
+    plan: SyncLevelPlan
+    outpost: SyncOutpostDetails | None
 
 
 def _amount(value: Any, field: str) -> int:
@@ -283,6 +334,139 @@ def calculate_sync_plan(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SyncPlanner:
+    """同步规划的单一入口；只持有两张静态表，不负责取账号或投递。"""
+
+    cost_table: SyncCostTable | None
+    outpost_table: OutpostRateTable | None
+
+    def plan(
+        self, request: SyncRequest, *, today: date | datetime | None = None
+    ) -> SyncResult:
+        """合并前哨、箱子、直接库存和手工输入后执行规划。"""
+        production = request.production
+        direct_inv = {
+            res: _opt_amount(request.inventory or {}, res, f"{RESOURCE_LABELS[res]}库存")
+            for res in RESOURCES
+        }
+        has_explicit_prod = isinstance(production, Mapping) and any(
+            production.get(res) not in (None, "") for res in RESOURCES
+        )
+        outpost_meta: SyncOutpostDetails | None = None
+        case_yields: dict[str, int] | None = None
+        wipeout_used: int | None = None
+        extra_used: dict[str, float] | None = None
+        resolved_outpost_level: int | None = None
+        rate_note = ""
+        total_inv: dict[str, int] = dict(direct_inv)
+
+        if request.outpost_level not in (None, "") and self.outpost_table is not None:
+            try:
+                inferred_boosts, academy_note = infer_academy_boosts(request.academy_class)
+                rate_result = self.outpost_table.hourly_rates(
+                    request.outpost_level,
+                    academy_boosts=(
+                        request.academy_boosts if request.academy_boosts is not None else inferred_boosts
+                    ),
+                    academy_note=academy_note,
+                    hourly_override=request.hourly_override,
+                )
+                case_yields, case_hours = calculate_case_yields(
+                    request.cases if isinstance(request.cases, Mapping) else None,
+                    rate_result.hourly,
+                )
+                for res in RESOURCES:
+                    total_inv[res] = direct_inv[res] + case_yields[res]
+                daily_prod, wipeout_used, extra_used = calculate_daily_production(
+                    hourly_rates=rate_result.hourly,
+                    wipeout_count=request.wipeout_count,
+                    extra_daily=request.extra_daily,
+                )
+            except SyncCostTableError as exc:
+                raise SyncLevelInputError(str(exc)) from exc
+
+            resolved_outpost_level = rate_result.outpost_level
+            rate_note = rate_result.rate_note
+            if not has_explicit_prod:
+                production = daily_prod
+            outpost_meta = {
+                "outpost_level": rate_result.outpost_level,
+                "hourly": rate_result.hourly,
+                "base_daily": rate_result.base_daily,
+                "academy_boosts": rate_result.academy_boosts,
+                "academy_note": rate_result.academy_note,
+                "estimated_above_400": rate_result.estimated_above_400,
+                "rate_note": rate_result.rate_note,
+                "case_hours": case_hours,
+                "case_yields": case_yields,
+                "wipeout_count": wipeout_used,
+                "extra_daily": extra_used,
+                "total_daily": daily_prod,
+            }
+        elif isinstance(request.cases, Mapping):
+            raise SyncLevelInputError("折算背包资源箱需要提供前哨基地等级与前哨产量表")
+
+        plan = calculate_sync_plan(
+            current=request.current,
+            target=request.target,
+            inventory=total_inv,
+            production=production or {res: 0 for res in RESOURCES},
+            table=self.cost_table if not request.manual_costs else None,
+            manual_costs=request.manual_costs if isinstance(request.manual_costs, Mapping) else None,
+            today=today,
+            direct_inventory=direct_inv,
+            case_yields=case_yields,
+            outpost_level=resolved_outpost_level,
+            wipeout_count=wipeout_used,
+            extra_daily=extra_used,
+            rate_note=rate_note,
+        )
+        return SyncResult(plan, outpost_meta)
+
+    def plan_direct(
+        self, request: DirectSyncRequest, *, today: date | datetime | None = None
+    ) -> SyncLevelPlan:
+        """保持显式生产模式的验证顺序与返回字段。"""
+        return calculate_sync_plan(
+            current=request.current,
+            target=request.target,
+            inventory=request.inventory,
+            production=request.production,
+            table=self.cost_table if request.manual_costs is None else None,
+            manual_costs=request.manual_costs,
+            today=today,
+        )
+
+    def account_context(self, profile: Mapping[str, Any] | None) -> AccountSyncContext:
+        return extract_account_sync_context(profile, self.outpost_table, self.cost_table)
+
+    def account_target(
+        self, snapshot: AccountSyncContext, target: object, *, today: date | datetime | None = None
+    ) -> SyncLevelPlan:
+        """已取账号快照的自动目标规划；缺前哨时沿用零日产。"""
+        if snapshot.outpost_rates is None:
+            return self.plan_direct(
+                DirectSyncRequest(
+                    current=snapshot.synchro_level,
+                    target=target,
+                    inventory=snapshot.inventory,
+                    production={res: 0 for res in RESOURCES},
+                ),
+                today=today,
+            )
+        return self.plan(
+            SyncRequest(
+                current=snapshot.synchro_level,
+                target=target,
+                inventory=snapshot.inventory,
+                outpost_level=snapshot.outpost_level,
+                academy_class=snapshot.academy_class,
+            ),
+            today=today,
+        ).plan
+
+
 def plan_sync_from_inputs(
     *,
     current: Any,
@@ -302,81 +486,24 @@ def plan_sync_from_inputs(
     today: date | datetime | None = None,
 ) -> tuple[SyncLevelPlan, dict[str, Any] | None]:
     """统一执行网页端与机器人的高级同步器计算（支持前哨基地、资源箱与额外日收益）。"""
-    direct_inv = {
-        res: _opt_amount(inventory or {}, res, f"{RESOURCE_LABELS[res]}库存")
-        for res in RESOURCES
-    }
-    has_explicit_prod = isinstance(production, Mapping) and any(
-        production.get(res) not in (None, "") for res in RESOURCES
-    )
-    outpost_meta: dict[str, Any] | None = None
-    case_yields: dict[str, int] | None = None
-    wipeout_used: int | None = None
-    extra_used: dict[str, float] | None = None
-    resolved_outpost_level: int | None = None
-    rate_note = ""
-    total_inv: dict[str, int] = dict(direct_inv)
-
-    if outpost_level not in (None, "") and outpost_table is not None:
-        try:
-            inferred_boosts, academy_note = infer_academy_boosts(academy_class)
-            rate_result = outpost_table.hourly_rates(
-                outpost_level,
-                academy_boosts=academy_boosts if academy_boosts is not None else inferred_boosts,
-                academy_note=academy_note,
-                hourly_override=hourly_override,
-            )
-            case_yields, case_hours = calculate_case_yields(
-                cases if isinstance(cases, Mapping) else None,
-                rate_result.hourly,
-            )
-            for res in RESOURCES:
-                total_inv[res] = direct_inv[res] + case_yields[res]
-            daily_prod, wipeout_used, extra_used = calculate_daily_production(
-                hourly_rates=rate_result.hourly,
-                wipeout_count=wipeout_count,
-                extra_daily=extra_daily,
-            )
-        except SyncCostTableError as exc:
-            raise SyncLevelInputError(str(exc)) from exc
-
-        resolved_outpost_level = rate_result.outpost_level
-        rate_note = rate_result.rate_note
-        if not has_explicit_prod:
-            production = daily_prod
-        outpost_meta = {
-            "outpost_level": rate_result.outpost_level,
-            "hourly": rate_result.hourly,
-            "base_daily": rate_result.base_daily,
-            "academy_boosts": rate_result.academy_boosts,
-            "academy_note": rate_result.academy_note,
-            "estimated_above_400": rate_result.estimated_above_400,
-            "rate_note": rate_result.rate_note,
-            "case_hours": case_hours,
-            "case_yields": case_yields,
-            "wipeout_count": wipeout_used,
-            "extra_daily": extra_used,
-            "total_daily": daily_prod,
-        }
-    elif isinstance(cases, Mapping):
-        raise SyncLevelInputError("折算背包资源箱需要提供前哨基地等级与前哨产量表")
-
-    plan = calculate_sync_plan(
-        current=current,
-        target=target,
-        inventory=total_inv,
-        production=production or {res: 0 for res in RESOURCES},
-        table=table if not manual_costs else None,
-        manual_costs=manual_costs if isinstance(manual_costs, Mapping) else None,
+    result = SyncPlanner(table, outpost_table).plan(
+        SyncRequest(
+            current=current,
+            target=target,
+            inventory=inventory,
+            production=production,
+            outpost_level=outpost_level,
+            academy_boosts=academy_boosts,
+            academy_class=academy_class,
+            hourly_override=hourly_override,
+            cases=cases,
+            wipeout_count=wipeout_count,
+            extra_daily=extra_daily,
+            manual_costs=manual_costs,
+        ),
         today=today,
-        direct_inventory=direct_inv,
-        case_yields=case_yields,
-        outpost_level=resolved_outpost_level,
-        wipeout_count=wipeout_used,
-        extra_daily=extra_used,
-        rate_note=rate_note,
     )
-    return plan, outpost_meta
+    return result.plan, dict(result.outpost) if result.outpost is not None else None
 
 
 def _as_date(value: date | datetime | None, offset_hours: int) -> date:
@@ -561,9 +688,13 @@ def render_cost_lookup(
 
 
 __all__ = [
+    "DirectSyncRequest",
     "ResourcePlan",
     "SyncLevelInputError",
     "SyncLevelPlan",
+    "SyncPlanner",
+    "SyncRequest",
+    "SyncResult",
     "calculate_sync_plan",
     "plan_sync_from_inputs",
     "render_cost_lookup",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import date
 import re
 from typing import Any
 import unicodedata
@@ -21,19 +22,16 @@ from ...features.overload_advice.advisor import (
     simulate,
 )
 from ...features.sync.calculator import (
+    DirectSyncRequest,
     SyncLevelInputError,
-    calculate_sync_plan,
-    plan_sync_from_inputs,
+    SyncPlanner,
     render_cost_lookup,
     render_gainable_report,
     render_sync_overview,
     render_sync_plan,
 )
 from ...features.sync.cost_table import RESOURCES
-from ...features.sync.outpost import (
-    extract_account_currencies,
-    extract_account_sync_context,
-)
+from ...features.sync.outpost import extract_account_currencies
 from ...features.wishlist.advisor import (
     OwnedCharacter,
     normalize_strategy,
@@ -65,17 +63,17 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
     async def _sync(self, context: CommandContext, action: str, value: str) -> str:
         key = action.strip().casefold()
         table = self.services.sync_table
-        outpost_table = getattr(self.services, "outpost_table", None)
+        planner = SyncPlanner(table, getattr(self.services, "outpost_table", None))
         today = self._clock().date()
 
         if key.isdigit() and not value.strip():
-            return await self._sync_calc_account_target(context, key, table, outpost_table, today)
+            return await self._sync_calc_account_target(context, key, planner, today)
 
         if key in {"", "状态", "status"}:
             account = self._account(context)
             if account is not None and self.services.profile_loader is not None:
                 profile = await self._load_profile(account)
-                ctx = extract_account_sync_context(profile, outpost_table, table)
+                ctx = planner.account_context(profile)
                 if key == "" and ctx.synchro_level is None:
                     return self._sync_usage_text(table)
                 return render_sync_overview(ctx, table)
@@ -103,7 +101,7 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
             if account is None:
                 return "尚未绑定账号；请先 /妮姬 账号 绑定，或使用 /妮姬 同步器 可升 <当前等级> <芯尘> <信用点> <战斗数据>。"
             profile = await self._load_profile(account)
-            ctx = extract_account_sync_context(profile, outpost_table, table)
+            ctx = planner.account_context(profile)
             return render_gainable_report(ctx, table)
 
         if key not in {"计算", "calc", "calculate"}:
@@ -117,13 +115,14 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
                     "例如：/妮姬 同步器 计算 手工 200 210 0 0 0 400 1000 100 3000 4500 1200"
                 )
             try:
-                plan = calculate_sync_plan(
-                    current=tokens[1],
-                    target=tokens[2],
-                    inventory=dict(zip(RESOURCES, tokens[3:6])),
-                    production=dict(zip(RESOURCES, tokens[6:9])),
-                    table=None,
-                    manual_costs=dict(zip(RESOURCES, tokens[9:12])),
+                plan = planner.plan_direct(
+                    DirectSyncRequest(
+                        current=tokens[1],
+                        target=tokens[2],
+                        inventory=dict(zip(RESOURCES, tokens[3:6])),
+                        production=dict(zip(RESOURCES, tokens[6:9])),
+                        manual_costs=dict(zip(RESOURCES, tokens[9:12])),
+                    ),
                     today=today,
                 )
             except SyncLevelInputError as exc:
@@ -137,7 +136,7 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
             )
 
         if len(tokens) == 1 and tokens[0].isdigit():
-            return await self._sync_calc_account_target(context, tokens[0], table, outpost_table, today)
+            return await self._sync_calc_account_target(context, tokens[0], planner, today)
 
         if len(tokens) == 2 and all(t.isdigit() for t in tokens):
             cur_lvl, tgt_lvl = int(tokens[0]), int(tokens[1])
@@ -171,12 +170,13 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
             inventory = self._currencies(basic)
             _, target, *production = tokens
             try:
-                plan = calculate_sync_plan(
-                    current=level,
-                    target=target,
-                    inventory=inventory,
-                    production=dict(zip(RESOURCES, production)),
-                    table=table,
+                plan = planner.plan_direct(
+                    DirectSyncRequest(
+                        current=level,
+                        target=target,
+                        inventory=inventory,
+                        production=dict(zip(RESOURCES, production)),
+                    ),
                     today=today,
                 )
             except SyncLevelInputError as exc:
@@ -191,12 +191,13 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
                 "· 完整手工：/妮姬 同步器 计算 <当前> <目标> <芯尘库存> <信用点库存> <战斗数据库存> <芯尘日产> <信用点日产> <战斗数据日产>"
             )
         try:
-            plan = calculate_sync_plan(
-                current=tokens[0],
-                target=tokens[1],
-                inventory=dict(zip(RESOURCES, tokens[2:5])),
-                production=dict(zip(RESOURCES, tokens[5:8])),
-                table=table,
+            plan = planner.plan_direct(
+                DirectSyncRequest(
+                    current=tokens[0],
+                    target=tokens[1],
+                    inventory=dict(zip(RESOURCES, tokens[2:5])),
+                    production=dict(zip(RESOURCES, tokens[5:8])),
+                ),
                 today=today,
             )
         except SyncLevelInputError as exc:
@@ -220,11 +221,10 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
         self,
         context: CommandContext,
         target: str,
-        table: Any,
-        outpost_table: Any,
-        today: Any,
+        planner: SyncPlanner,
+        today: date,
     ) -> str:
-        if table is None:
+        if planner.cost_table is None:
             return self.services.sync_table_error or "同步器等级表暂未加载。"
         account = self._account(context)
         if account is None:
@@ -233,35 +233,17 @@ class CalcToolsCommandHandler(ToolboxDomainHandler):
                 "可以私聊发送 /妮姬 账号 绑定，或者发 /妮姬 同步器 计算 <当前等级> <目标等级> 查升级消耗。"
             )
         profile = await self._load_profile(account)
-        ctx = extract_account_sync_context(profile, outpost_table, table)
+        ctx = planner.account_context(profile)
         if ctx.synchro_level is None:
             return "暂时没读到你的同步器等级，请稍后再试，或发 /妮姬 同步器 计算 <当前> <目标> 查询消耗。"
         try:
-            if ctx.outpost_rates is not None:
-                plan, _ = plan_sync_from_inputs(
-                    current=ctx.synchro_level,
-                    target=target,
-                    inventory=ctx.inventory,
-                    outpost_level=ctx.outpost_level,
-                    academy_class=ctx.academy_class,
-                    wipeout_count=1,
-                    table=table,
-                    outpost_table=outpost_table,
-                    today=today,
-                )
-                suffix = "\n\n💡 以上未计入背包资源箱，含箱子折算的完整版请发 /妮姬 工作台。"
-            else:
-                plan = calculate_sync_plan(
-                    current=ctx.synchro_level,
-                    target=target,
-                    inventory=ctx.inventory,
-                    production={res: 0 for res in RESOURCES},
-                    table=table,
-                    today=today,
-                )
-                suffix = "\n\n💡 暂未读取到前哨等级，日产暂按 0 计算；完整设置请用 /妮姬 工作台。"
+            plan = planner.account_target(ctx, target, today=today)
         except SyncLevelInputError as exc:
             return str(exc)
+        if ctx.outpost_rates is not None:
+            suffix = "\n\n💡 以上未计入背包资源箱，含箱子折算的完整版请发 /妮姬 工作台。"
+        else:
+            suffix = "\n\n💡 暂未读取到前哨等级，日产暂按 0 计算；完整设置请用 /妮姬 工作台。"
         return render_sync_plan(plan) + suffix
 
     @staticmethod
