@@ -41,6 +41,7 @@ from ...features.overload_advice.advisor import (
     simulate,
 )
 from ...features.solo_raid.builder import (
+    SoloRaidError,
     build_five_teams,
     members_from_roster,
     parse_members,
@@ -601,6 +602,7 @@ class WorkspaceWebService:
                 saved = {
                     "season_name": plan.season_name,
                     "saved_at": plan.saved_at,
+                    "source": plan.source,
                     "damage_total": plan.damage_total,
                     "damage_model_label": plan.damage_model_label,
                     "teams": [
@@ -632,18 +634,34 @@ class WorkspaceWebService:
         if self.toolbox is None:
             return portal_error("TOOLBOX_UNAVAILABLE", "单人突袭服务未就绪", status=503)
 
-        source = str(body.get("source", "account")).strip()
-        manual_pool = str(body.get("members", "")).strip()
-        save_plan = bool(body.get("save", False))
+        # 只有旧客户端省略 source 时才根据名单推断；显式账号请求永远不读残留的手工名单。
+        raw_members = body.get("members", "")
+        if "source" in body:
+            source = body["source"]
+            if not isinstance(source, str) or source.strip() not in ("account", "manual"):
+                return portal_error("INVALID_ROSTER_SOURCE", "请选择账号角色库或手工角色池。")
+            source = source.strip()
+        else:
+            if not isinstance(raw_members, str):
+                return portal_error("INVALID_MEMBERS", "手工角色池须为文本名单。")
+            source = "manual" if raw_members.strip() else "account"
+        save_plan = body.get("save", False)
+        if not isinstance(save_plan, bool):
+            return portal_error("INVALID_SAVE", "保存选项须为开启或关闭。")
         live_fn = getattr(self.toolbox, "live_solo_catalog", None)
         catalog = live_fn() if callable(live_fn) else self.toolbox.solo_catalog
         season = catalog.latest() if catalog.available else None
         boss = season.bosses[0] if season and season.bosses else None
 
-        if source == "manual" or manual_pool:
-            if not manual_pool:
-                return portal_error("MISSING_MEMBERS", "请输入手工角色池", status=400)
-            members = parse_members(manual_pool)
+        if source == "manual":
+            if not isinstance(raw_members, str):
+                return portal_error("INVALID_MEMBERS", "手工角色池须为文本名单。")
+            try:
+                members = parse_members(raw_members)
+            except SoloRaidError as exc:
+                return portal_error("INVALID_MEMBERS", str(exc))
+            if not members:
+                return portal_error("MISSING_MEMBERS", "请至少填写一名角色。")
             source_note = "角色来源：工作台手工角色池。"
         else:
             account = self.store.get_account(session.actor_id, with_cookie=True)
@@ -667,6 +685,8 @@ class WorkspaceWebService:
                         merged[f] = meta[f]
                 enriched.append(merged)
             members = members_from_roster(enriched)
+            if not members:
+                return portal_error("ROSTER_EMPTY", "账号未返回可编组角色，未保存方案。", status=422)
             source_note = "角色来源：已绑定账号角色库（已按目录补全爆裂/元素）。"
 
         plan = build_five_teams(
@@ -702,11 +722,12 @@ class WorkspaceWebService:
             elif plan.damage_total is None and est.reason:
                 plan = replace(plan, estimate_note=est.reason)
         if save_plan:
-            self.toolbox.solo_plans.save(session.actor_id, plan)
+            self.toolbox.solo_plans.save(session.actor_id, plan, source=source)
 
         return web.json_response(
             {
                 "ok": True,
+                "source": source,
                 "source_note": source_note,
                 "plan": plan.to_dict(),
                 "text": source_note + "\n" + render_plan(plan, boss=boss),

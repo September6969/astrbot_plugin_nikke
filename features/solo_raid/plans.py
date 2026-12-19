@@ -29,6 +29,8 @@ class SavedPlan:
     damage_total: int | None
     saved_at: str
     damage_model_label: str = ""
+    # 老方案没有记录来源，读取时保留未知，不按角色名或当前绑定反推。
+    source: str | None = None
 
 
 class SoloRaidPlanStore:
@@ -46,7 +48,9 @@ class SoloRaidPlanStore:
             raise SoloRaidPlanError("缺少用户标识，无法保存或读取方案")
         return f"{self.KEY_PREFIX}{text}"
 
-    def save(self, actor_id: str, plan: FiveTeamPlan) -> SavedPlan:
+    def save(self, actor_id: str, plan: FiveTeamPlan, *, source: str | None = None) -> SavedPlan:
+        if source not in (None, "account", "manual"):
+            raise SoloRaidPlanError("未知编组来源")
         if not isinstance(plan, FiveTeamPlan):
             raise SoloRaidPlanError("只能保存五队方案")
         current = self._clock()
@@ -79,6 +83,8 @@ class SoloRaidPlanStore:
             "damage_model_label": plan.damage_model_label,
             "saved_at": saved_at,
         }
+        if source is not None:
+            payload["source"] = source
         self._store.set_setting(self._key(actor_id), payload)
         return SavedPlan(
             actor_id=str(actor_id),
@@ -88,6 +94,7 @@ class SoloRaidPlanStore:
             damage_total=plan.damage_total,
             saved_at=saved_at,
             damage_model_label=plan.damage_model_label,
+            source=source,
         )
 
     def load(self, actor_id: str) -> SavedPlan | None:
@@ -132,6 +139,7 @@ class SoloRaidPlanStore:
             damage_total=raw.get("damage_total") if isinstance(raw.get("damage_total"), int) else None,
             saved_at=str(raw.get("saved_at") or ""),
             damage_model_label=str(raw.get("damage_model_label") or ""),
+            source=raw["source"] if raw.get("source") in ("account", "manual") else None,
         )
 
     def team(self, actor_id: str, index: int) -> Team | None:
