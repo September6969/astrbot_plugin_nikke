@@ -488,3 +488,58 @@ async def test_portal_qq_commands_and_pure_mention_detection() -> None:
     assert adapter.is_pure_bot_mention(pure_event) is True
     assert adapter.is_pure_bot_mention(text_event) is False
     assert adapter.is_pure_bot_mention(notice_event) is False
+
+
+@pytest.mark.asyncio
+async def test_workspace_settings_report_committed_state_and_guard_clear(tmp_path: Path) -> None:
+    """Only a temp binding and stub histories; the HTTP entry point still requires its real session/CSRF."""
+    ws, app, store, _profile, toolbox = _make_workspace(tmp_path)
+    calls: list[tuple[str, str]] = []
+    fail_at = [""]
+
+    def history(name: str):
+        def clear(actor: str) -> None:
+            calls.append((name, actor))
+            if fail_at[0] == name:
+                raise OSError("simulated")
+        return SimpleNamespace(clear=clear)
+
+    toolbox.growth, toolbox.roster_growth = history("account"), history("roster")
+    async with TestClient(TestServer(app)) as client:
+        async def session(actor: str):
+            token = ws.create_link(actor).rsplit("/", 1)[-1]
+            claim = await client.post("/workspace/api/claim", data={"token": token},
+                                      headers={"Origin": SITE_ORIGIN, "Accept": "application/json"})
+            cookie = {WORKSPACE_COOKIE: claim.cookies[WORKSPACE_COOKIE].value}
+            bootstrap = await (await client.get("/workspace/api/bootstrap", cookies=cookie)).json()
+            return {"cookies": cookie, "headers": {"Origin": SITE_ORIGIN, WORKSPACE_CSRF_HEADER: bootstrap["csrf"]}}
+
+        bound, unbound = await session("1008611"), await session("2009999")
+        settings = "/workspace/api/settings"
+        for enabled in (False, True):
+            reply = await client.post(settings, json={"action": "toggle_push", "enabled": enabled}, **bound)
+            assert reply.status == 200
+            assert await reply.json() == {"ok": True, "updated": True, "push_enabled": enabled}
+            assert bool(store.get_account("1008611", with_cookie=False)["push_enabled"]) is enabled
+        malformed = await client.post(settings, json={"action": "toggle_push", "enabled": "false"}, **bound)
+        assert malformed.status == 400
+        no_account = await client.post(settings, json={"action": "toggle_push", "enabled": True}, **unbound)
+        assert no_account.status == 409
+        payload = await no_account.json()
+        assert payload["updated"] is False and payload["ok"] is False and "push_enabled" not in payload
+
+        for extra in ({}, {"confirm_all": False}, {"confirm_all": "true"}):
+            reply = await client.post(settings, json={"action": "clear_growth", **extra}, **bound)
+            assert reply.status == 400 and (await reply.json())["code"] == "CLEAR_CONFIRM_REQUIRED"
+        assert calls == []
+        for scope, expected in [("account", ["account"]), ("roster", ["account", "roster"]), ("", ["account", "roster"])]:
+            calls.clear()
+            fail_at[0] = scope
+            reply = await client.post(settings, json={"action": "clear_growth", "confirm_all": True}, **bound)
+            result = await reply.json()
+            assert calls == [(name, "1008611") for name in expected]
+            if scope:
+                assert reply.status == 500 and result["ok"] is False and result["code"] == "CLEAR_INCOMPLETE"
+                assert ("未开始清理角色" if scope == "account" else "个人进度历史已清空") in result["message"]
+            else:
+                assert reply.status == 200 and result["ok"] is True

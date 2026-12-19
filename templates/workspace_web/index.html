@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>NIKKE 个人指挥官工作台</title>
   <link rel="stylesheet" href="/workspace/static/workspace.css">
-  <script src="/workspace/static/workspace.js" defer></script>
+  <script type="module" src="/workspace/static/workspace.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -61,16 +61,42 @@
           <h2>个人角色库（按需拉取）</h2>
           <button id="btn-load-roster" class="btn primary">加载已持有妮姬</button>
         </div>
-        <div id="roster-count" class="muted"></div>
-        <div id="roster-list" class="list-box"></div>
+        <div id="roster-controls" hidden>
+          <div class="roster-filters">
+            <label class="field">搜索角色名或编码<input id="roster-query" type="search" autocomplete="off" placeholder="如：红莲"></label>
+            <label class="field">爆裂阶段<select id="roster-burst">
+              <option value="">全部阶段</option>
+              <option value="B1">Ⅰ 阶</option><option value="B2">Ⅱ 阶</option><option value="B3">Ⅲ 阶</option>
+              <option value="all">全阶</option><option value="unknown">未知阶段</option>
+            </select></label>
+          </div>
+        </div>
+        <p id="roster-count" class="muted" role="status" tabindex="-1">点击「加载已持有妮姬」读取角色库。</p>
+        <ul id="roster-list" class="list-box" aria-label="持有角色"></ul>
+        <nav id="roster-pages" aria-label="角色列表分页" hidden>
+          <button class="btn" id="roster-first" type="button">首页</button>
+          <button class="btn" id="roster-prev" type="button">上一页</button>
+          <button class="btn" id="roster-next" type="button">下一页</button>
+          <button class="btn" id="roster-last" type="button">末页</button>
+        </nav>
+        <dialog id="roster-detail" class="dialog" aria-labelledby="roster-detail-name">
+          <h2 id="roster-detail-name"></h2>
+          <p id="roster-detail-meta"></p>
+          <p id="roster-detail-skills"></p>
+          <div class="actions">
+            <button id="roster-close" class="btn" type="button" autofocus>返回角色列表</button>
+            <button id="roster-gear" class="btn accent" type="button">读取装备详情</button>
+          </div>
+          <pre id="roster-gear-output" class="pre-box" role="status"></pre>
+        </dialog>
       </div>
       <div class="card">
         <h2>单卡详情 & 超限词条读取</h2>
-        <div class="inline-form">
-          <input id="char-card-q" type="text" placeholder="角色名（如 红莲）">
-          <button id="btn-load-card" class="btn primary">查询单卡</button>
-        </div>
-        <pre id="card-output" class="pre-box"></pre>
+        <form id="roster-card-search" class="inline-form">
+          <label class="field">角色名或编码<input id="char-card-q" type="text" placeholder="如：红莲"></label>
+          <button id="btn-load-card" class="btn primary" type="submit">查询单卡</button>
+        </form>
+        <pre id="card-output" class="pre-box" role="status"></pre>
       </div>
     </section>
 
@@ -266,18 +292,34 @@
     <section id="tab-settings" class="tab-panel">
       <div class="card">
         <h2>个人偏好与隐私管理</h2>
+        <p id="push-current" class="muted">等待初始化…</p>
         <div class="actions">
           <button id="btn-toggle-push-on" class="btn">开启每日汇总</button>
           <button id="btn-toggle-push-off" class="btn">关闭每日汇总</button>
-          <button id="btn-clear-growth" class="btn warn">清空养成历史快照</button>
+          <button id="btn-check-binding" class="btn" type="button" hidden>检查账号绑定</button>
         </div>
-        <pre id="settings-output" class="pre-box"></pre>
+        <p id="settings-output" role="status"></p>
+      </div>
+      <div class="card">
+        <h2>清空养成历史</h2>
+        <p class="muted">仅删除这个 QQ 账号的历史快照，不会解绑账号。</p>
+        <button id="btn-clear-growth" class="btn warn" type="button">清空所有养成历史</button>
+        <p id="clear-growth-status" role="status" tabindex="-1"></p>
       </div>
     </section>
   </main>
 
-  <dialog id="share-dialog" class="dialog">
-    <h3>确认分享至 QQ 会话</h3>
+  <dialog id="clear-growth-dialog" class="dialog" aria-labelledby="clear-title" aria-describedby="clear-description">
+    <h3 id="clear-title">清空所有养成历史？</h3>
+    <p id="clear-description">将删除这个 QQ 账号下所有游戏身份的个人进度和角色练度历史快照。不可撤销，不会解绑或删除游戏中的角色。</p>
+    <div class="actions">
+      <button id="btn-clear-cancel" class="btn" type="button" autofocus>取消，保留记录</button>
+      <button id="btn-clear-confirm" class="btn warn" type="button">确认清空全部历史</button>
+    </div>
+  </dialog>
+
+  <dialog id="share-dialog" class="dialog" aria-labelledby="share-title">
+    <h3 id="share-title">确认分享至 QQ 会话</h3>
     <p id="share-target-line" class="muted"></p>
     <p id="share-redaction-line" class="muted"></p>
     <pre id="share-preview-box" class="pre-box"></pre>
@@ -285,7 +327,7 @@
       <button id="btn-share-cancel" class="btn" type="button">取消</button>
       <button id="btn-share-confirm" class="btn primary" type="button">确认发送</button>
     </div>
-    <p id="share-confirm-status" class="muted"></p>
+    <p id="share-confirm-status" class="muted" role="status"></p>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
