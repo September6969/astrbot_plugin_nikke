@@ -47,7 +47,10 @@ class UnionMemberT2IPayloadBuilder:
                             "portrait_data_uri": self.resolver.encode(source),
                         }
                     )
-                boss = boss_presentation(self.assets, self.resolver, attack.boss_id)
+                boss = boss_presentation(
+                    self.assets, self.resolver, attack.boss_id,
+                    name=None if attack.boss_id else "目标待确认",
+                )
                 final_hit_label = " · 尾刀" if attack.is_final_hit is True else (
                     " · 尾刀状态待确认" if attack.is_final_hit is None else ""
                 )
@@ -58,9 +61,9 @@ class UnionMemberT2IPayloadBuilder:
                         "details_complete": attack.details_complete,
                         "boss": boss["name"],
                         "day": str(attack.day) if attack.day is not None else "未知",
-                        "difficulty": str(attack.difficulty),
-                        "level": str(attack.level),
-                        "step": str(attack.step),
+                        "difficulty": display_number(attack.difficulty) if attack.difficulty is not None else "待确认",
+                        "level": display_number(attack.level) if attack.level is not None else "待确认",
+                        "step": display_number(attack.step) if attack.step is not None else "待确认",
                         "final_hit": attack.is_final_hit,
                         "final_hit_label": final_hit_label,
                         "damage": display_number(attack.total_damage),

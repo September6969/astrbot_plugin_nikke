@@ -1,1 +1,58 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1080"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'"><style><!-- SHARED_CSS --><!-- RAID_CSS --></style></head><body><main><header class="header"><div class="eyebrow">联盟突袭 · 我的记录</div><h1>{{ guild|e }}</h1><p class="scope">{{ scope|e }}</p></header>{% if excluded %}<p class="note">{{ excluded }} 条无效记录未纳入统计，当前汇总不完整</p>{% endif %}{% for participant in participants %}<section class="panel"><div class="heading"><h2>{{ participant.name|e }}</h2><span class="page">{{ page }} / {{ pages }} 页</span></div><div class="stats"><div class="stat"><p class="muted">返回记录总伤害</p><div class="big">{{ participant.damage }}</div></div><div class="stat"><p class="muted">返回记录数 · 非实际刀数</p><div class="big">{{ participant.returned }}</div></div></div></section><section class="panel"><h2>队伍与伤害</h2><p class="muted">按游戏日分组，列表编号不代表出刀顺序</p>{% for row in participant.rows %}{% if loop.changed(row.day) %}<div class="day">游戏日 {{ row.day }}</div>{% endif %}<article class="attack"><div class="attack-head">{% if row.boss_image_data_uri %}<img src="{{ row.boss_image_data_uri }}" alt="Boss">{% else %}<span class="badge">Boss</span>{% endif %}<div><strong>{{ row.boss|e }}</strong><p class="muted">{{ row.label }}{{ row.final_hit_label|e }}</p></div><div class="damage">{{ row.damage }}</div></div>{% if row.details_complete %}<div class="squad">{% for member in row.members %}<div class="unit">{% if member.portrait_data_uri %}<img src="{{ member.portrait_data_uri }}" alt="{{ member.name|e }}">{% else %}<div class="placeholder">暂无头像</div>{% endif %}<div class="unit-name">{{ member.name|e }}<br><small>{{ member.level }} · {{ member.combat }}</small></div></div>{% endfor %}</div>{% else %}<p class="note">队伍详情不完整，已保留可核实伤害</p>{% endif %}</article>{% endfor %}</section>{% else %}<section class="panel empty">本次数据未返回你的记录，不表示未出刀</section>{% endfor %}<footer class="footer">更新于 {{ updated|e }} · 第 {{ page }} / {{ pages }} 页<br>/妮姬 突袭 我的 [页码] · /妮姬 突袭 排名</footer></main></body></html>
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1080">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'">
+<style><!-- SHARED_CSS --><!-- RAID_CSS --></style></head><body>
+<main class="union-card">
+  <header class="mast">
+    <div class="mast-line"><p class="mast-label">联盟突袭 / 我的记录</p><span class="page">第 {{ page }} / {{ pages }} 页</span></div>
+    <h1>{{ guild }}</h1><p class="scope">{{ scope }}</p>
+  </header>
+  {% if excluded %}<p class="note">{{ excluded }} 条无效记录未纳入统计，当前汇总不完整</p>{% endif %}
+  {% for participant in participants %}
+    <section class="panel">
+      <h2>{{ participant.name }}</h2>
+      <dl class="raid-metrics">
+        <div><dt class="scope">返回记录总伤害</dt><dd>{{ participant.damage }}</dd></div>
+        <div><dt class="scope">返回记录数（非实际刀数）</dt><dd>{{ participant.returned }}</dd></div>
+      </dl>
+    </section>
+    <section class="panel">
+      <h2>出刀明细</h2><p class="scope">按游戏日展示；记录编号不是出刀先后。</p>
+      <div class="attack-group">
+      {% for row in participant.rows %}
+        {% if loop.changed(row.day) %}<div class="attack-day">游戏日 {{ row.day }}</div>{% endif %}
+        <article class="attack-card">
+          <div class="attack-line">
+            <div class="boss-art">{% if row.boss_image_data_uri %}<img src="{{ row.boss_image_data_uri }}" alt="">{% else %}<span class="art-label" aria-hidden="true">首领</span>{% endif %}</div>
+            <div>
+              <strong class="attack-target">{{ row.boss }}</strong>
+              <p class="scope">{{ row.label }}<br>难度 {{ row.difficulty }} · 层级 {{ row.level }} · 阶段 {{ row.step }}</p>
+            </div>
+            <div class="attack-result">
+              <div class="attack-damage">{{ row.damage }}</div>
+              {% if row.final_hit is sameas true %}<span class="state state-good">尾刀</span>
+              {% elif row.final_hit is sameas false %}<span class="state state-unknown">非尾刀</span>
+              {% else %}<span class="state state-unknown">尾刀状态待确认</span>{% endif %}
+            </div>
+          </div>
+          {% if row.details_complete %}
+          <div class="attack-squad">
+            {% for member in row.members %}
+            <div class="member-unit">
+              <div class="member-portrait">
+                {% if member.portrait_data_uri %}<img src="{{ member.portrait_data_uri }}" alt="">{% else %}<span class="member-missing">暂无头像</span>{% endif %}
+                <span class="member-slot">P{{ member.slot }}</span>
+              </div>
+              <p class="unit-name">{{ member.name }}</p>
+              <p class="unit-level">{{ member.level }}</p><p class="unit-combat">{{ member.combat }}</p>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}<p class="note">队伍详情不完整，已保留可核实伤害</p>{% endif %}
+        </article>
+      {% endfor %}
+      </div>
+    </section>
+  {% else %}<section class="panel"><p class="empty">本次数据未返回你的记录，不表示未出刀</p></section>{% endfor %}
+  <footer class="raid-foot">{% if updated %}<p>更新于 {{ updated }}</p>{% endif %}<p>/妮姬 突袭 我的 [页码] · /妮姬 突袭 排名</p></footer>
+</main></body></html>

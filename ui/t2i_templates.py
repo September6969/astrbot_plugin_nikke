@@ -10,7 +10,7 @@ PAGES = frozenset({
 SHARED_CSS = ("reset.css", "tokens.css", "components.css", "utilities.css")
 # 页面族共享的样式片段：占位符 -> 片段文件。
 FRAGMENTS = {
-    "union_": ("<!-- RAID_CSS -->", "raid.css"),
+    "union_": ("<!-- RAID_CSS -->", "union.css"),
     "arena_": ("<!-- ARENA_CSS -->", "arena.css"),
     "solo_raid": ("<!-- RAID_CSS -->", "raid.css"),
 }

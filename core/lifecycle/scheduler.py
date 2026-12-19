@@ -53,6 +53,7 @@ class RuntimeScheduler:
         dispatch_calendar: Callable[[], Awaitable[Any]] | None = None,
         dispatch_feeds: Callable[[], Awaitable[Any]] | None = None,
         sync_character_data: Callable[[], Awaitable[Any]] | None = None,
+        retry_pending_metadata: Callable[[], Any] | None = None,
         clock: Callable[[], datetime] | None = None,
         unix_time: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -72,6 +73,7 @@ class RuntimeScheduler:
         self._dispatch_calendar = dispatch_calendar
         self._dispatch_feeds = dispatch_feeds
         self._sync_character_data = sync_character_data
+        self._retry_pending_metadata = retry_pending_metadata
         self._calendar_push_task = None
         self._feed_push_task = None
         self._clock = clock or (
@@ -96,6 +98,8 @@ class RuntimeScheduler:
         """执行一次时钟检查，便于 fake clock 验证而不启动无限循环。"""
         if self._coordinator.closing:
             return
+        if self._retry_pending_metadata is not None:
+            self._retry_pending_metadata()
         now = self._clock()
         daily_hour, daily_minute = read_schedule_clock(
             self._store.get_setting,

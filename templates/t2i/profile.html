@@ -15,7 +15,9 @@ body {margin:0;background:#f3f6fa;}
 .identity-grid .kv {display:flex;flex-direction:column;gap:4px;min-width:0;padding:14px 16px;background:#fff;border:1px solid #dce5ed;border-radius:14px;}
 .identity-grid .kv>span {color:var(--muted);font-size:22px;line-height:1.4;}
 .identity-grid .kv>strong {align-self:flex-start;max-width:100%;margin-top:2px;color:#274f70;font-size:52px;line-height:1.15;text-align:left;overflow-wrap:anywhere;}
-.identity-grid [data-field="区服"]>strong {font-size:28px;}
+/* 区服保留原值，包括未知，但不占用首行的主要指标位。 */
+.identity-grid [data-field="区服"] {order:1;grid-column:1/-1;flex-direction:row;align-items:baseline;gap:10px;padding:3px 0;background:transparent;border:0;}
+.identity-grid [data-field="区服"]>strong {font-size:24px;font-weight:600;}
 .identity-grid [data-field="部队总战力"]>strong {font-size:42px;}
 /* 超长身份值（区服名称、异常大数）缩小并允许换行，始终留在自身卡片内。 */
 .identity-grid .kv.is-long>strong {font-size:26px;line-height:1.3;}
@@ -28,6 +30,7 @@ body {margin:0;background:#f3f6fa;}
 .kv {display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,1fr);gap:15px;padding:7px 0;align-items:start;font-size:26px;line-height:1.4;}
 .kv>span {color:var(--muted);overflow-wrap:anywhere;}
 .kv>strong {text-align:right;overflow-wrap:anywhere;font-size:30px;font-weight:650;color:#243143;}
+.campaign-progress .kv>strong {font-size:38px;line-height:1.2;color:#274f70;}
 .columns {display:grid;grid-template-columns:1fr 1fr;gap:16px;}
 .columns section {margin-bottom:14px;}
 .columns .kv-grid {grid-template-columns:1fr;gap:2px 0;}
@@ -48,11 +51,11 @@ body {margin:0;background:#f3f6fa;}
 .storage.strong-warning .storage-track span {background:#bf6d6d;}
 .profile footer {margin-top:18px;padding:14px 4px 0;border-top:1px solid var(--line);}
 .profile .footer-meta {font-size:18px;color:var(--muted);line-height:1.55;}
-</style></head><body><main class="profile theme-light"><header><div class="profile-identity"><div class="eyebrow">妮姬 · 个人资料</div><h1>{{ commander }}</h1>{{ key_values(identity, 'identity-grid') }}</div></header>
+</style></head><body><main class="profile theme-light"><header><div class="profile-identity"><div class="eyebrow">妮姬 · 个人资料</div><h1>{{ commander }}</h1>{% set synchro = outpost|selectattr('label', 'equalto', '同步器等级')|list %}{{ key_values(identity|list + synchro, 'identity-grid') }}</div></header>
+<section class="campaign-progress">{{ section_header('主线进度') }}{{ key_values(campaign) }}</section>
 <section class="today"><div class="today-head"><h2>今日进度</h2>{{ status_badge(today_state) }}</div><div class="storage {{ storage.semantic }}"><div class="storage-label"><span>保管箱容量</span><strong>{{ storage.value|replace('Unknown', '未知') }}</strong></div>{% if storage.bar is not none %}<div class="storage-track"><span style="width:{{ storage.bar }}%"></span></div>{% endif %}</div>{{ key_values(today) }}</section>
 <section>{{ section_header('模拟室', simulation_state) }}{{ key_values(simulation) }}</section>
-<section>{{ section_header('主线进度') }}{{ key_values(campaign) }}</section>
-<div class="columns"><section>{{ section_header('前哨', outpost_state) }}{{ key_values(outpost) }}</section><section>{{ section_header('妮姬', roster_state) }}{{ key_values(roster) }}</section></div>
+<div class="columns"><section>{{ section_header('前哨', outpost_state) }}{{ key_values(outpost|rejectattr('label', 'equalto', '同步器等级')) }}</section><section>{{ section_header('妮姬', roster_state) }}{{ key_values(roster) }}</section></div>
 <section>{{ section_header('循环室', research_state) }}{% if researches %}{{ key_values(researches) }}{% else %}<p class="quiet">暂无可展示研究记录</p>{% endif %}</section>
 <section>{{ section_header('遗失物', collection_state) }}{% if collection %}{{ key_values(collection) }}{% else %}<p class="quiet">暂无可展示收集记录</p>{% endif %}</section>
 <section>{{ section_header('资源', resource_state) }}{{ resource_grid(resources, 'resources') }}</section>

@@ -606,6 +606,8 @@ class SpinePreRenderer:
         self.queue = SpineTaskQueue(max_workers=max_workers, max_queue_size=max_queue_size)
         self._portrait_jobs: dict[str, concurrent.futures.Future[Image.Image | None]] = {}
         self._portrait_lock = threading.Lock()
+        self._outcome_lock = threading.Lock()
+        self._outcomes = {}
         self._portrait_slots = threading.BoundedSemaphore(max_workers)
         self._portrait_closed = False
 
@@ -695,6 +697,17 @@ class SpinePreRenderer:
         except (OSError, ValueError, Image.DecompressionBombError):
             return None
 
+    def _record_outcome(self, key, reason):
+        # 仅记录固定状态，不带 URL 或上游异常正文。
+        with self._outcome_lock:
+            if len(self._outcomes)>=256 and key not in self._outcomes:
+                self._outcomes.pop(next(iter(self._outcomes)))
+            self._outcomes[key]=reason
+
+    def remote_outcome(self,key):
+        with self._outcome_lock:
+            return self._outcomes.get(key)
+
     def render_remote_portrait(
         self,
         *,
@@ -769,7 +782,9 @@ class SpinePreRenderer:
         if cached is not None and read_anchor(cached) is not None:
             return cached
         if not self._runtimes:
+            self._record_outcome(cache_key,"未配置兼容 worker")
             return cached
+        stage="资源获取或校验失败"
         try:
             safe_asset_id = re.fullmatch(r"c[0-9]+(?:_[0-9]+)?", asset_id)
             if safe_asset_id is None or not re.fullmatch(r"[0-9a-f]{40,64}", source_version):
@@ -782,6 +797,7 @@ class SpinePreRenderer:
                 expected_blob_hashes=blob_hashes,
                 deadline=deadline,
             )
+            stage="无法识别骨架版本"
             actual_version = runtime_version
             if actual_version is None:
                 from .runtime import detect_spine_version
@@ -789,9 +805,11 @@ class SpinePreRenderer:
                 actual_version = detect_spine_version(bundle.skeleton)
             expected_version = self._major_minor(actual_version)
             if expected_version is None or not self.is_available(expected_version):
+                self._record_outcome(cache_key,"无法识别骨架版本" if expected_version is None else "骨架版本与 worker 不匹配")
                 logger.info("Spine portrait unavailable: render_id=%s result=runtime_unavailable", asset_id)
                 return None
             remaining(deadline)
+            stage="worker 未生成可用图"
             rendered = self.render_full_body(
                 bundle,
                 expected_version,
@@ -800,7 +818,9 @@ class SpinePreRenderer:
                 deadline=deadline,
             )
             if rendered is None:
+                self._record_outcome(cache_key,stage)
                 return cached
+            stage="写入渲染结果失败"
             output_path = self.prerender_dir / f"{SpineBundleFetcher._safe_key(cache_key)}.png"
             temporary = output_path.with_name(f".{output_path.name}.{threading.get_ident()}.tmp")
             try:
@@ -809,8 +829,10 @@ class SpinePreRenderer:
                 temporary.replace(output_path)
             finally:
                 temporary.unlink(missing_ok=True)
+            self._record_outcome(cache_key,"已返回")
             return rendered.copy()
         except (OSError, ValueError, TypeError, SpineRenderError) as exc:
+            self._record_outcome(cache_key,"预算耗尽" if isinstance(exc,TimeoutError) else stage)
             logger.info("Spine portrait unavailable: render_id=%s result=render_failed (%s)", asset_id, type(exc).__name__)
             return cached
 

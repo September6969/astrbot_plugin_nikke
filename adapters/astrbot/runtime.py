@@ -63,6 +63,7 @@ class AstrBotRuntimeAdapter:
             sync_announcements=self._sync_announcements,
             sync_calendar=self._sync_calendar,
             sync_character_data=self._sync_character_data,
+            retry_pending_metadata=services.asset_manager.nikke_db.retry_pending_metadata,
             dispatch_announcements=self._dispatch_announcements,
             dispatch_calendar=self._dispatch_calendar,
             dispatch_feeds=self._dispatch_feeds,
@@ -124,7 +125,7 @@ class AstrBotRuntimeAdapter:
             ),
             diagnostics=format_runtime_health(
                 collect_runtime_health(self._data_dir)
-            ),
+            ) + "\n" + self._services.asset_manager.nikke_db.metadata_health(),
         )
 
     def _register_cleanup(self) -> None:
@@ -232,6 +233,7 @@ class AstrBotRuntimeAdapter:
             if not directory:
                 raise ValueError("官方角色目录为空")
             self._on_directory_loaded(directory)
+            self._services.asset_manager.nikke_db.note_official_directory(directory)
             logger.info("[NIKKE] 已载入 %s 条妮姬目录", len(directory))
         except Exception as exc:
             logger.warning("[NIKKE] 妮姬目录载入失败: %s", safe_exception_message(exc))

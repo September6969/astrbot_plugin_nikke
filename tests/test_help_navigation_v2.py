@@ -1,5 +1,7 @@
 """新版帮助分类、历史入口和发布门禁。"""
 
+from types import SimpleNamespace
+
 import pytest
 
 from astrbot_plugin_nikke.application.commands.help import help_category, help_detail, help_home
@@ -19,6 +21,22 @@ def test_new_home_categories_and_legacy_shortcuts():
 def test_every_static_topic_has_navigation():
     covered = {name for group in CATEGORIES for name in group.topics}
     assert {item.name for item in TOPICS} - covered == {"入门"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [False, True])
+async def test_counsel_has_navigation_only_with_a_loaded_bank(available):
+    plugin, recorders = _plugin_with_recorders()
+    # 验证帮助只显示已就绪能力：不加载真实题库，也不查询或自动导入任何资料。
+    plugin.services.toolbox = SimpleNamespace(counsel=SimpleNamespace(available=available))
+    snippets = [("互动", "", "/妮姬 帮助 详解 咨询"),
+                ("详解", "", "｜咨询"),
+                ("详解", "咨询", "/妮姬 咨询 拉毗 作战")]
+    for section, query, marker in snippets:
+        replies = [result async for result in plugin.nikke(Event(), "帮助", section, query)]
+        assert len(replies) == 1
+        assert (marker in replies[0][1]) is available
+    assert all(not handler.contexts for handler in recorders.values())
 
 
 @pytest.mark.parametrize("enabled", [False, True])

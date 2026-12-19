@@ -68,6 +68,7 @@ class RaidRankingData:
     total_pages: int = 1
     attendance_status: str = "UNKNOWN"
     unattacked: list[str] = field(default_factory=list)
+    tied_ranks: tuple[int, ...] = ()  # 仅供分页后标记并列，不参与排名。
 
 
 def build_ranking(payload: dict, union_members: list[str] | None = None) -> RaidRankingData:
