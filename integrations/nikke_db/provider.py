@@ -21,6 +21,7 @@ import httpx
 import asyncio
 from ..spine.deadline import remaining
 from .freshness import MetadataRefresh
+from .index_view import IndexView, unique_object_fields, write_index
 
 try:
     from ...features.character.master_resolver import CharacterMasterResolver
@@ -86,7 +87,8 @@ class NikkeDbProvider:
         self._locks: dict[str, threading.Lock] = {}
         self._global_lock = threading.Lock()
 
-        self._index: dict[str, dict] | None = None
+        self._index: IndexView | None = None
+        self._rejected_index_ids: frozenset[str] = frozenset()
         self._index_loaded_at: float = 0
         self._l2d_tree: dict[str, object] | None = None
         self._l2d_tree_loaded_at: float = 0
@@ -368,6 +370,8 @@ class NikkeDbProvider:
     def metadata_status(self):
         state = self.metadata.status()
         state["tree_commit"] = (self._l2d_tree or {}).get("commit_sha")
+        view = self._index
+        state["index_ambiguous_count"] = len(self._rejected_index_ids | (view.ambiguous.keys() if view else set()))
         for key, failure in (("index", "index:l2d"), ("tree", "index:l2d-tree")):
             state["sources"][key]["retry_in"] = max(state["retry_in"], self._failed.get(failure, 0) - time.monotonic())
         return state
@@ -380,7 +384,8 @@ class NikkeDbProvider:
         state = self.metadata_status()
         mode = "允许联网" if self.remote else "离线"
         tree = (state["tree_commit"] or "未知")[:12]
-        rows = [f"素材元数据：{mode} · 树版本={tree} · 待复查身份={state['pending']}"]
+        rows = [f"素材元数据：{mode} · 树版本={tree} · 待复查身份={state['pending']}"
+                f" · 索引歧义 ID={state['index_ambiguous_count']}"]
         for key, label in (("index", "索引"), ("tree", "文件树")):
             src = state["sources"][key]
             rows.append(f"{label}：读取={src['last_read']}，尝试={stamp(src['attempt_at'])}，上次取回={stamp(src['fetched_at'])}，"
@@ -402,14 +407,23 @@ class NikkeDbProvider:
                             raise
                         response = await client.get(self.INDEX_PAGES_URL, timeout=remaining(deadline, 5))
                         response.raise_for_status()
-                    return response.json()
+                    return response.json(object_pairs_hook=unique_object_fields)
         return asyncio.run(fetch())
+
+    def _visible_index(self):
+        view = self._index
+        if view is None:
+            return {}
+        rejected = self._rejected_index_ids
+        if rejected and rejected & view.entries.keys():
+            return {k: row for k, row in view.entries.items() if k not in rejected}
+        return view.entries
 
     def get_l2d_index(self, *, allow_remote=True, _force=False, deadline=None):
         timeout = remaining(deadline)
         if not self._index_lock.acquire(timeout=0 if not allow_remote else timeout if timeout is not None else -1):
             if not allow_remote:
-                return self._index or {}
+                return self._visible_index()
             raise TimeoutError("等待素材索引超出预算")
         try:
             return self._get_l2d_index(allow_remote=allow_remote, _force=_force, deadline=deadline)
@@ -421,19 +435,23 @@ class NikkeDbProvider:
         now = time.monotonic()
         if self._index is not None and not _force and (now - self._index_loaded_at) < self.INDEX_TTL:
             self.metadata.read("index", "memory")
-            return self._index
+            return self._visible_index()
 
         index_file = self.cache_dir / "nikke-db" / "index" / "l2d.json"
-        cached = self._index or {}
+        cached = self._index
+        mtime_ns = None
         try:
-            age = max(0.0, time.time() - index_file.stat().st_mtime)
-            cached = self._parse_l2d_index(json.loads(index_file.read_text(encoding="utf-8")))
-            if cached and (self._index is None or now - age >= self._index_loaded_at):
-                self._index = cached
+            stat = index_file.stat()
+            mtime_ns = stat.st_mtime_ns
+            age = max(0.0, time.time() - stat.st_mtime)
+            raw = json.loads(index_file.read_text(encoding="utf-8"), object_pairs_hook=unique_object_fields)
+            disk = IndexView.parse(raw, cache=True)
+            if self._index is None or now - age >= self._index_loaded_at:
+                self._index = cached = disk
                 self._index_loaded_at = now - age
                 self.metadata.read("index", "disk", time.time() - age)
                 if age < self.INDEX_TTL and not _force:
-                    return cached
+                    return self._visible_index()
         except (OSError, ValueError):
             pass
 
@@ -449,26 +467,29 @@ class NikkeDbProvider:
                                 raise
                             resp = client.get(self.INDEX_PAGES_URL)
                             resp.raise_for_status()
-                        data = resp.json()
+                        data = resp.json(object_pairs_hook=unique_object_fields)
                 else:
                     data = self._fetch_index(deadline)
-                if not isinstance(data, (list, dict)) or len(data) > 20000:
-                    raise ValueError("索引格式或条目数无效")
-                parsed = self._parse_l2d_index(data)
-                if not parsed or len(parsed) != len(data):
-                    raise ValueError("Nikke-DB L2D 索引没有有效条目")
-                index_file.parent.mkdir(parents=True, exist_ok=True)
-                temporary = index_file.with_name(f".{index_file.name}.{threading.get_ident()}.tmp")
-                try:
-                    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                    remaining(deadline)
-                    temporary.replace(index_file)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                parsed = IndexView.parse(data)
+                # 新快照落盘失败时，已观察到的歧义也不能在这个进程借旧记录恢复成“唯一”。
+                guarded = self.VERIFIED_SPINE_VERSIONS.keys() | (cached.entries.keys() if cached else set())
+                self._rejected_index_ids = frozenset(parsed.ambiguous) | (self._rejected_index_ids & guarded)
+                if not parsed.entries:
+                    if cached is None:
+                        self._index = parsed
+                        write_index(index_file, data, deadline, keep_mtime_ns=0)
+                    else:
+                        candidate, changed = cached.quarantine_previous(parsed, self.VERIFIED_SPINE_VERSIONS)
+                        self._index = candidate
+                        if changed:
+                            write_index(index_file, candidate.as_rows(), deadline, keep_mtime_ns=mtime_ns or 0)
+                    raise ValueError("索引没有可唯一确定的记录")
+                write_index(index_file, data, deadline)
                 self._index = parsed
+                self._rejected_index_ids = frozenset()
                 self._index_loaded_at = time.monotonic()
                 self.metadata.done("index")
-                return parsed
+                return parsed.entries
             except TimeoutError as exc:
                 self.metadata.done("index", exc)
                 raise
@@ -478,21 +499,19 @@ class NikkeDbProvider:
                 self.mark_failed("index:l2d", 300)
 
         # 过期数据可继续展示，读取旧数据不延长刷新期限。
-        return self._index or cached
+        return self._visible_index()
 
-    @staticmethod
-    def _parse_l2d_index(data: object) -> dict[str, dict]:
-        if isinstance(data, list):
-            return {item["id"]: item for item in data if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]}
-        if isinstance(data, dict):
-            return {key: item for key, item in data.items() if isinstance(key, str) and key and isinstance(item, dict)}
-        return {}
+    def index_id_ambiguous(self, key: str) -> bool:
+        view = self._index
+        return key in self._rejected_index_ids or (view is not None and key in view.ambiguous)
 
     def resolve_spine_version(
         self, character_id: str, *, allow_remote: bool = True
     ) -> float | str | None:
         """解析 Spine 版本；默认可刷新索引，角色卡热路径应传 ``False``。"""
         index = self.get_l2d_index(allow_remote=allow_remote)
+        if self.index_id_ambiguous(character_id):
+            return None
         entry = index.get(character_id)
         verified = self.VERIFIED_SPINE_VERSIONS.get(character_id)
         if verified is not None:

@@ -192,7 +192,8 @@ def describe_character(manager, directory, spec):
             msg = "仅缓存快照未见，不能断定上游未发布"
         lines.append(
             "索引："
-            + ("有此 ID" if aid in index else "快照未收录")
+            + ("同一 ID 有多条记录，未采用" if db.index_id_ambiguous(aid)
+               else "有此 ID" if aid in index else "快照未收录")
             + "；文件树："
             + msg
         )
