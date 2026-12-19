@@ -95,8 +95,7 @@ def test_fixed_boundaries_and_countdown_use_beijing_time() -> None:
     assert "当日截止（仅日期）" in by_id["dateonly"].countdown
 
     text = render_board(board)
-    assert "北京时间 UTC+8" in text
-    assert "2026-09-21 12:00" in text
+    assert "当前时间：2026-09-21 12:00（北京时间）" in text
     assert "【卡池】" in text and "【活动】" in text
 
 
@@ -104,7 +103,10 @@ def test_up_rate_missing_is_explicit_and_only_pools_report_it() -> None:
     now = fixed_now()
     plain = event("plain", "无概率卡池", "recruit", now - timedelta(days=1), now + timedelta(days=1))
     assert up_rate_of(plain) == (None, True)
-    assert "UP 概率：上游未提供（缺失）" in render_board(build_board((plain,), now))
+    unavailable = render_board(build_board((plain,), now))
+    assert "无概率卡池" in unavailable
+    assert "官方日程不含卡池概率数据，具体概率以游戏内为准" in unavailable
+    assert "%" not in unavailable
 
     detailed = event(
         "detailed", "有概率卡池", "recruit", now - timedelta(days=1), now + timedelta(days=1),
@@ -113,7 +115,9 @@ def test_up_rate_missing_is_explicit_and_only_pools_report_it() -> None:
     rate, missing = up_rate_of(detailed)
     assert missing is False
     assert rate == "SR 3%、SSR 1.5%"
-    assert "UP 概率：SR 3%、SSR 1.5%" in render_board(build_board((detailed,), now))
+    supplied = render_board(build_board((detailed,), now))
+    assert "概率 SR 3%、SSR 1.5%" in supplied
+    assert "官方日程不含卡池概率数据" not in supplied
 
     # 非数值概率字段不能被当作已公布概率。
     bogus = event("bogus", "坏概率", "recruit", now, now + timedelta(days=1), up_rate="up")
@@ -124,6 +128,11 @@ def test_up_rate_missing_is_explicit_and_only_pools_report_it() -> None:
     skin_board = build_board((skin,), now)
     assert skin_board.up_rate_missing is False
     assert skin_board.items[0].up_rate is None
+    assert "概率" not in render_board(skin_board)
+
+    mixed = render_board(build_board((plain, detailed, skin), now))
+    assert mixed.count("概率 SR 3%、SSR 1.5%") == 1
+    assert mixed.count("官方日程不含卡池概率数据") == 1
 
 
 def test_type_filter_limits_output_and_rejects_unknown_group() -> None:

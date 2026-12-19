@@ -102,16 +102,16 @@ async def route(plugin: NikkePlugin, command: str, arg1: str = "", arg2: str = "
 async def test_fresh_readonly_snapshot_feeds_wishlist_and_solo_raid() -> None:
     plugin, _, _ = plugin_with_readonly("synthetic-user")
     wishlist = await route(plugin, "愿望单", "均衡")
-    assert "角色来源：ShiftyPad 只读快照" in wishlist
+    assert "按近期同步的角色档案生成，共 25 名" in wishlist
     assert "测试" not in wishlist
     assert "一号1" in wishlist or "三号1" in wishlist
 
     solo = await route(plugin, "单人突袭", "编组")
-    assert "角色来源：ShiftyPad 只读快照" in solo
-    assert "第 1 队" in solo
-    assert "缺少可靠伤害公式" in solo
+    assert "按你近期同步的角色档案编组，共 25 名" in solo
+    assert "第 1 队" in solo and "第 5 队" in solo
+    assert "暂未启用伤害估算" in solo and "预估" not in solo
     # 角色目录补齐的爆裂定位被使用，而不是凭空写死。
-    assert "爆裂链：全部通过" in solo
+    assert "爆裂链检查：全部完整" in solo
 
 
 @pytest.mark.asyncio
@@ -119,29 +119,34 @@ async def test_stale_or_other_users_snapshot_does_not_recommend() -> None:
     plugin, _, readonly = plugin_with_readonly("synthetic-user")
     await readonly.sync("synthetic-user", PrivateFetcher())
     stale_wishlist = await route(plugin, "愿望单", "均衡")
-    assert "没有 fresh 的 ShiftyPad 只读绑定" in stale_wishlist
     stale_solo = await route(plugin, "单人突袭", "编组")
-    assert "没有 fresh 的 ShiftyPad 只读绑定" in stale_solo
 
     other_plugin, _, _ = plugin_with_readonly("other-user")
     other_wishlist = await route(other_plugin, "愿望单", "均衡")
-    assert "没有 fresh 的 ShiftyPad 只读绑定" in other_wishlist
     other_solo = await route(other_plugin, "单人突袭", "编组")
-    assert "没有 fresh 的 ShiftyPad 只读绑定" in other_solo
+    for wishlist in (stale_wishlist, other_wishlist):
+        assert "读不到你的已有角色" in wishlist and "手动输入" in wishlist
+        assert "普通招募愿望单" not in wishlist
+    for solo in (stale_solo, other_solo):
+        assert "暂无法自动配队" in solo and "角色名单" in solo
+        assert "第 1 队" not in solo
 
 
 @pytest.mark.asyncio
 async def test_manual_pool_still_takes_precedence_over_readonly() -> None:
     plugin, _, _ = plugin_with_readonly("synthetic-user")
     manual = await route(plugin, "愿望单", "均衡", "测试1号:2")
-    assert "角色来源：手工输入。" in manual
-    assert "ShiftyPad 只读快照" not in manual
+    assert "按你输入的已有角色生成" in manual
+    assert "按近期同步的角色档案" not in manual
+    assert "测试1号" in manual
 
 
 @pytest.mark.asyncio
 async def test_empty_readonly_characters_is_an_explicit_gap_not_fake_roster() -> None:
     plugin, _, _ = plugin_with_readonly("synthetic-user", empty_characters=True)
     wishlist = await route(plugin, "愿望单", "均衡")
-    assert "没有角色字段" in wishlist
+    assert "没有具体角色列表" in wishlist and "重新同步" in wishlist
+    assert "普通招募愿望单" not in wishlist
     solo = await route(plugin, "单人突袭", "编组")
-    assert "没有角色字段" in solo
+    assert "没有具体角色名单" in solo and "重新同步" in solo
+    assert "第 1 队" not in solo
