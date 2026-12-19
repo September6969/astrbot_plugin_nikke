@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import re
 from threading import Lock
@@ -11,10 +12,18 @@ from threading import Lock
 import httpx
 
 
+@dataclass(slots=True)
+class _Pending:
+    # None 表示被上游暂停，保留到下一次实际获准的复查；新查询不重置轮数。
+    expires_at: float | None
+    rounds: int = 0
+
+
 class MetadataRefresh:
     INTERVAL = 120.0
     WINDOW = 300.0
     LIMIT = 32
+    MAX_ROUNDS = 3
 
     def __init__(self, clock, wall):
         self.clock, self.wall = clock, wall
@@ -22,7 +31,7 @@ class MetadataRefresh:
         self.closed = False
         self.executor = self.future = None
         self.after = self.server_after = 0.0
-        self.pending = {}
+        self.pending: dict[str, _Pending] = {}
         self.directory = None
         self.last = {}
         self.sources = {
@@ -56,24 +65,35 @@ class MetadataRefresh:
         )
 
     def submit(self, ids, callback):
-        """同一批最多记录 32 个有效身份；5 分钟过期，调度不被未发布角色永久占用。"""
+        """最多 32 个待查身份；限流等待不消耗时间窗口，实际复查仍有轮数上限。"""
         with self.lock:
             if self.closed:
                 return None
             now = self.clock()
-            self.pending = {k: v for k, v in self.pending.items() if now < v}
+            busy = self.future is not None and not self.future.done()
+            if not busy:
+                self.pending = {
+                    k: item for k, item in self.pending.items()
+                    if item.rounds < self.MAX_ROUNDS
+                    and (item.expires_at is None or now < item.expires_at)
+                }
             for key in ids:
                 if len(self.pending) >= self.LIMIT:
                     break
                 if self.valid(key):
-                    self.pending.setdefault(key, now + self.WINDOW)
+                    expiry = None if now < self.server_after else now + self.WINDOW
+                    self.pending.setdefault(key, _Pending(expiry))
             if not self.pending:
                 return None
-            if self.future is not None and not self.future.done():
+            if busy:
                 return self.future
             if now < max(self.after, self.server_after):
                 return None
             self.after = now + self.INTERVAL
+            for item in self.pending.values():
+                if item.expires_at is None:
+                    item.expires_at = now + self.WINDOW
+                item.rounds += 1
             if self.executor is None:
                 self.executor = ThreadPoolExecutor(
                     1, thread_name_prefix="nikke-metadata"
@@ -139,7 +159,13 @@ class MetadataRefresh:
                     delay = max(delay, value)
                 except (ValueError, TypeError, OverflowError, OSError):
                     pass
-                self.server_after = max(self.server_after, self.clock() + delay)
+                now = self.clock()
+                self.server_after = max(self.server_after, now + delay)
+                # 下次调度即使略晚于 Retry-After 也不能丢这批；以前已过期的闲置项不复活。
+                busy = self.future is not None and not self.future.done()
+                for item in self.pending.values():
+                    if busy or item.expires_at is None or now < item.expires_at:
+                        item.expires_at = None
                 row["result"] = "rate_limited"
             else:
                 row["result"] = type(exc).__name__

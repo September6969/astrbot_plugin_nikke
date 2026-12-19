@@ -354,10 +354,14 @@ class NikkeDbProvider:
     def _refresh_metadata(self):
         deadline = time.monotonic() + 15
         try:
-            idx = self.get_l2d_index(_force=True, deadline=deadline)
+            self.get_l2d_index(_force=True, deadline=deadline)
             self.get_l2d_file_tree(_force=True, deadline=deadline)
-            self.metadata.ready([k for k in self.metadata.targets() if k in idx and
-                                 self.resolve_spine_bundle_source(k, allow_remote=False, deadline=deadline) is not None])
+            # 待查队列找的是缺失的资源包；索引可能滞后，不替代文件配对或 worker 出图状态。
+            ready = [
+                key for key in self.metadata.targets()
+                if self.resolve_spine_bundle_source(key, allow_remote=False, deadline=deadline) is not None
+            ]
+            self.metadata.ready(ready)
         except TimeoutError:
             logger.info("素材元数据复查超过预算")
 
@@ -374,7 +378,9 @@ class NikkeDbProvider:
         def stamp(t):
             return datetime.fromtimestamp(t, timezone.utc).strftime("%m-%d %H:%MZ") if t else "无"
         state = self.metadata_status()
-        rows = ["素材元数据：" + ("允许联网" if self.remote else "离线") + " · 树版本=" + (state["tree_commit"] or "未知")[:12]]
+        mode = "允许联网" if self.remote else "离线"
+        tree = (state["tree_commit"] or "未知")[:12]
+        rows = [f"素材元数据：{mode} · 树版本={tree} · 待复查身份={state['pending']}"]
         for key, label in (("index", "索引"), ("tree", "文件树")):
             src = state["sources"][key]
             rows.append(f"{label}：读取={src['last_read']}，尝试={stamp(src['attempt_at'])}，上次取回={stamp(src['fetched_at'])}，"

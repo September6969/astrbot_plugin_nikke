@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timezone
 from email.utils import formatdate
 from pathlib import Path
 from threading import Event
@@ -74,14 +75,15 @@ class Origin:
 
 @pytest.fixture
 def fixture(tmp_path, monkeypatch):
+    from astrbot_plugin_nikke.integrations.spine import deadline
+
     o = Origin()
     offset = [0]
-    start = time.time()
-    mono = time.monotonic()
-    clock = SimpleNamespace(
-        time=lambda: start + offset[0], monotonic=lambda: mono + offset[0]
-    )
+    start = int(time.time())
+    # 两层用同一条从零开始的假时钟；在精确的 120/300/900 秒边界不取真实耗时。
+    clock = SimpleNamespace(time=lambda: start + offset[0], monotonic=lambda: offset[0])
     monkeypatch.setattr(mod, "time", clock)
+    monkeypatch.setattr(deadline, "time", clock)
     transport = httpx.MockTransport(o)
     sync, async_ = httpx.Client, httpx.AsyncClient
     # 只替换本适配器的客户端，避免影响项目内继承 httpx.AsyncClient 的其他类。
@@ -270,6 +272,101 @@ def test_retry_after_blocks_both_sources_not_just_current_id(fixture, date):
     o.failure.clear()
     p.request_metadata_refresh("c777").result(timeout=3)
     assert o.requests == ["index", "index", "commit", "tree"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("wait", "date", "source"), [
+    (300, False, "index"), (900, False, "tree"), (900, True, "index"),
+])
+async def test_scheduler_recovers_directory_after_retry_without_a_new_query(
+    fixture, wait, date, source
+):
+    from astrbot_plugin_nikke.core.lifecycle.coordinator import RuntimeCoordinator
+    from astrbot_plugin_nikke.core.lifecycle.scheduler import RuntimeScheduler
+
+    r = fixture
+    p, o = r.p, r.o
+    assert r.clock.monotonic() == 0
+    o.failure[source] = formatdate(r.clock.time() + wait, usegmt=True) if date else str(wait)
+    assert p.note_official_directory([{"resource_id": 10}]) is None
+    directory = [{"resource_id": 10}, {"resource_id": 522}]
+    p.note_official_directory(directory).result(timeout=3)
+    blocked = ["index"] if source == "index" else ["index", "commit", "tree"]
+    assert o.requests == blocked
+    assert "待复查身份=1" in p.metadata_health()
+    assert f"下次按需复查等待={wait}秒" in p.metadata_health()
+
+    async def unrelated(*args, **kwargs):
+        pytest.fail("本例不应启动其他周期任务")
+
+    co = RuntimeCoordinator()
+    scheduler = RuntimeScheduler(
+        coordinator=co, store=SimpleNamespace(get_setting=lambda _, d=None: d),
+        config=dict(daily_hour=23, daily_minute=0, summary_hour=23, summary_minute=0),
+        run_daily=unrelated, send_summary=unrelated, sync_announcements=unrelated,
+        sync_calendar=unrelated, dispatch_announcements=unrelated,
+        retry_pending_metadata=p.retry_pending_metadata,
+        clock=lambda: datetime(2026, 12, 19, 4, tzinfo=timezone.utc), unix_time=lambda: 0,
+    )
+    try:
+        o.failure.clear()
+        o.index.append({"id": "c522"})
+        o.tree = files(("c010", "1"), ("c522", "2"))
+        for moment in sorted({120, 240, min(300, wait - 1), wait - 1}):
+            r.advance(moment - r.clock.monotonic())
+            await scheduler.tick()
+            assert p.note_official_directory(directory) is None
+            assert o.requests == blocked
+        r.advance(1)
+        await scheduler.tick()
+        done(p)
+        assert o.requests == blocked + ["index", "commit", "tree"]
+        assert p.metadata_status()["pending"] == 0
+        assert "待复查身份=0" in p.metadata_health()
+        assert p.resolve_spine_bundle_source("c522", allow_remote=False).source_version == "2" * 40
+    finally:
+        await co.close()
+
+
+def test_repeated_throttling_has_one_budget_per_pending_identity(fixture):
+    r = fixture
+    p, o = r.p, r.o
+    o.failure["index"] = "900"
+    p.request_metadata_refresh("c522").result(timeout=3)
+    # 新的衣装在等待中加入，不延长原角色的轮数。即使首个可用 tick 迟到，也只合并复查一次。
+    r.advance(800)
+    assert p.request_metadata_refresh("c522") is None
+    assert p.request_metadata_refresh("c010_07") is None
+    r.advance(700)
+    for _ in range(2):
+        job = p.retry_pending_metadata()
+        assert job is not None
+        job.result(timeout=3)
+        r.advance(900)
+    job = p.retry_pending_metadata()
+    assert job is not None
+    job.result(timeout=3)
+    assert "c522" not in p.metadata.targets()
+    r.advance(900)
+    assert p.retry_pending_metadata() is None
+    assert p.metadata_status()["pending"] == 0
+    assert o.requests == ["index"] * 4
+
+
+def test_complete_tree_without_catalogue_entry_finishes_the_target(fixture):
+    r = fixture
+    p, o = r.p, r.o
+    o.tree = files(("c010", "1"), ("c522", "2"), ("c010_07", "7"))
+    p.note_official_directory([{"resource_id": 10}])
+    p.note_official_directory([{"resource_id": 10}, {"resource_id": 522}]).result(timeout=3)
+    assert "c522" not in p.get_l2d_index(allow_remote=False)
+    assert p.resolve_spine_bundle_source("c522", allow_remote=False).asset_id == "c522"
+    assert p.metadata_status()["pending"] == 0
+    # 文件配对不等于索引已收录或已经过 worker 渲染。
+    assert p.resolve_spine_version("c522", allow_remote=False) is None
+    r.advance(120)
+    assert p.retry_pending_metadata() is None
+    assert o.requests == ["index", "commit", "tree"]
 
 
 def test_zero_network_offline_and_three_round_ceiling(fixture):
