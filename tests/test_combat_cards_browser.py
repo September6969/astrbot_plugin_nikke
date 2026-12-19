@@ -43,7 +43,7 @@ def campaign_record(case: str):
         StageClearMember(i, 441, n, i, name_cn=name, resource_id="example", name_code=i)
         for i, (name, n) in enumerate(zip(names, numbers), 1)
     ]
-    if case == "long":
+    if case in {"long", "wide_digits"}:
         members[0].name_cn = "常规特殊行动边界测试合成长名称第十九测试角色战斗形态仅用于版面验证"
         for member in members:
             member.combat = 999_999_999
@@ -55,7 +55,7 @@ def campaign_record(case: str):
         }[case]
         return StageClearRecord("UNKNOWN", 46, "46-40", 123456, status=status,
                                 status_message="本次没有可展示的通关阵容。")
-    return StageClearRecord("HARD" if case == "long" else "NORMAL", 46, "46-40", 123456,
+    return StageClearRecord("HARD" if case in {"long", "wide_digits"} else "NORMAL", 46, "46-40", 123456,
                             members=members, commander_name="合成案例", plugin_version="TEST")
 
 
@@ -139,12 +139,17 @@ async def test_combat_cards_on_production_renderer_and_real_chromium():
             return "local.png"
 
         renderer = T2IRenderer(render, ExampleArt())
-        for case in ("normal", "long", "unavailable", "rate_limited", "error"):
+        for case in ("normal", "long", "wide_digits", "unavailable", "rate_limited", "error"):
             record = campaign_record(case)
             await renderer.render_campaign_history(record)
             assert await page.evaluate("innerWidth === 1600 && document.documentElement.scrollHeight === 900")
             if record.members:
                 assert await page.locator(".portrait-card").count() == 5
+                if case == "wide_digits":
+                    # 用系统等宽回退模拟不同宿主的数字宽度，布局仍须完整保留九位战力。
+                    await page.locator(".campaign .combat").evaluate_all(
+                        "nodes => nodes.forEach(node => node.style.fontFamily = 'monospace')"
+                    )
                 slots = await page.locator(".portrait-card").evaluate_all("""rows=>rows.map(row=>{
                   const bounds = row.getBoundingClientRect();
                   const name = row.querySelector('.character-name');
@@ -159,11 +164,16 @@ async def test_combat_cards_on_production_renderer_and_real_chromium():
                     levelsReadable: parseFloat(getComputedStyle(level).fontSize) * 432 / innerWidth >= 10,
                     contained: [n,c,l].every(box => box.top >= bounds.top && box.bottom <= bounds.bottom+1),
                     separate: n.right < c.left && (l.right <= c.left || c.bottom <= l.top+1),
-                    powerFits: numbers.length === 1 && numbers.every(r => r.left >= c.left-1 && r.right <= c.right+1),
+                    // 字体回退可以在一行内产生几个矩形；检查实测边界，而非矩形个数。
+                    powerFits: numbers.length > 0 && numbers.every(r =>
+                      r.top < numbers[0].bottom && r.bottom > numbers[0].top &&
+                      r.left >= c.left-1 && r.right <= c.right+1),
+                    powerBounds: [c.left, c.right, numbers.map(r => [r.left, r.right, r.top])],
                   };
                 })""")
-                assert all(s["levelsReadable"] and s["contained"] and s["separate"] and s["powerFits"]
-                           for s in slots), (case, slots)
+                checks = ("levelsReadable", "contained", "separate", "powerFits")
+                failures = [slot for slot in slots if not all(slot[key] for key in checks)]
+                assert not failures, (case, failures)
                 assert await page.locator(".campaign-context .state-available").text_content() == "历史阵容"
                 assert await page.locator(".metric-value").text_content() == f"{record.total_combat:,}"
                 assert await page.locator(".metric-value").evaluate("""value=>{

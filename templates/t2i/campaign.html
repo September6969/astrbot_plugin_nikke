@@ -47,8 +47,9 @@
   color:#254966; font-weight:800; line-height:1;
 }
 .campaign .slot::before { content:"P"; }
+/* 保留普通战力栏宽；较宽的数字字体由右栏按内容扩展，名字在左栏截断。 */
 .campaign .portrait-info {
-  min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 302px;
+  min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(302px,max-content);
   grid-template-rows:auto auto; align-items:center; gap:0 16px; padding:0 12px 0 0;
 }
 .campaign .level { grid-column:1; grid-row:2; font-size:38px; line-height:1.05; color:var(--muted); white-space:nowrap; }
