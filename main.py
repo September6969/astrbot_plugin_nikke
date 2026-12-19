@@ -222,6 +222,7 @@ class NikkePlugin(Star):
             adapters=self.adapters,
             handlers=self.handlers,
             config=self.config,
+            counsel_enabled=bool(self.services.toolbox and self.services.toolbox.counsel.available),
         )
         self.runtime.attach_portal_bridge(self.presentation)
         self.runtime.start()
@@ -235,10 +236,13 @@ class NikkePlugin(Star):
         """延迟创建轻量路由器，兼容无需完整初始化的测试夹具。"""
         runtime = self.__dict__.get("_command_runtime")
         if runtime is None:
+            toolbox = getattr(getattr(self, "services", None), "toolbox", None)
+            counsel = getattr(toolbox, "counsel", None)
             runtime = NikkeCommandRuntime(
                 adapters=self.adapters,
                 handlers=self.handlers,
                 config=getattr(self, "config", None),
+                counsel_enabled=bool(getattr(counsel, "available", False)),
             )
             self.__dict__["_command_runtime"] = runtime
         return runtime

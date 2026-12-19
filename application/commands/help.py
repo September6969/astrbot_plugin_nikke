@@ -15,9 +15,10 @@ def _arena_topic(enabled: bool, web_enabled: bool) -> Topic | None:
                  "群聊使用公开沙盒；私聊持有过滤需要已确认角色库。网页入口仅限私聊。")
 
 
-def _unavailable(community_enabled: bool, renewal_enabled: bool) -> set[str]:
+def _unavailable(community_enabled: bool, renewal_enabled: bool, counsel_enabled: bool) -> set[str]:
     return {name for name, enabled in (("日常任务", community_enabled),
-                                       ("账号续期", renewal_enabled)) if not enabled}
+                                       ("账号续期", renewal_enabled),
+                                       ("咨询", counsel_enabled)) if not enabled}
 
 
 def help_home(version: str, *, include_admin: bool, arena: bool = False) -> str:
@@ -26,14 +27,14 @@ def help_home(version: str, *, include_admin: bool, arena: bool = False) -> str:
 
 def help_category(name: str, version: str, *, include_admin: bool, arena: bool = False,
                   web_enabled: bool = False, community_enabled: bool = False,
-                  renewal_enabled: bool = False) -> str:
+                  renewal_enabled: bool = False, counsel_enabled: bool = False) -> str:
     return category(name, include_admin=include_admin, arena=_arena_topic(arena, web_enabled),
-                    unavailable=_unavailable(community_enabled, renewal_enabled)) or home(
+                    unavailable=_unavailable(community_enabled, renewal_enabled, counsel_enabled)) or home(
         version, include_admin=include_admin, arena=arena
     )
 
 
 def help_detail(topic: str, *, include_admin: bool, arena_enabled: bool, web_enabled: bool,
-                community_enabled: bool, renewal_enabled: bool) -> str:
+                community_enabled: bool, renewal_enabled: bool, counsel_enabled: bool = False) -> str:
     return detail(topic, include_admin=include_admin, arena=_arena_topic(arena_enabled, web_enabled),
-                  unavailable=_unavailable(community_enabled, renewal_enabled))
+                  unavailable=_unavailable(community_enabled, renewal_enabled, counsel_enabled))
