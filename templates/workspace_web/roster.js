@@ -135,9 +135,10 @@ export function mountRoster(apiFetch) {
       if (!Array.isArray(d.characters)) throw new Error("角色列表格式异常，请重新加载。");
       characters = d.characters;
       byId("roster-controls").hidden = !characters.length;
-      page = 0;
+      // 只保留页码，不保留旧角色数据；新结果变少时由 render 收缩到最近的有效页。
       render();
     } catch (err) {
+      page = 0;
       count.textContent = `未能读取角色库：${err.message}`;
     } finally {
       load.disabled = false;

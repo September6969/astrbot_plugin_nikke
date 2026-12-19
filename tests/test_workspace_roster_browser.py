@@ -40,9 +40,12 @@ class WorkspaceRosterBrowser(unittest.IsolatedAsyncioTestCase):
         self.items = rows(85)
         self.block_first = None
         self.roster_fails = False
+        self.roster_hold = None
         self.profile_calls = 0
 
         async def load_roster(_):
+            if self.roster_hold is not None:
+                await self.roster_hold.wait()
             if self.roster_fails:
                 raise RuntimeError("fixture")
             return self.items
@@ -194,6 +197,76 @@ class WorkspaceRosterBrowser(unittest.IsolatedAsyncioTestCase):
         self.roster_fails = False
         await p.locator("#btn-load-roster").click()
         await expect(p.locator("#roster-count")).to_contain_text("共 85 名角色")
+        self.assertEqual(self.cards, [])
+
+    async def test_successful_refresh_keeps_filters_and_clamps_the_current_page(self):
+        for width in (320, 390, 1366):
+            with self.subTest(width=width):
+                self.apis.clear()
+                self.items = rows(127)
+                p = await self.open_workspace(width)
+                loc = p.locator
+                await loc("#btn-load-roster").click()
+                await expect(loc("#roster-count")).to_contain_text("第 1 / 9 页")
+                await loc("#roster-query").fill("演示")
+                await loc("#roster-burst").select_option("B1")
+                await loc("#roster-last").click()
+                await expect(loc("#roster-count")).to_contain_text("第 2 / 2 页")
+                await expect(loc("#roster-list strong").last).to_have_text("演示角色127")
+                self.roster_hold = asyncio.Event()
+                async with p.expect_request("**/workspace/api/roster/load"):
+                    await loc("#btn-load-roster").click()
+                try:
+                    await expect(loc("#roster-count")).to_contain_text("正在读取")
+                    await expect(loc("#roster-list li")).to_have_count(0)
+                finally:
+                    self.roster_hold.set()
+                    self.roster_hold = None
+                await expect(loc("#roster-count")).to_contain_text("第 2 / 2 页")
+                await expect(loc("#roster-list strong").last).to_have_text("演示角色127")
+                self.assertEqual(await loc("#roster-query").input_value(), "演示")
+                self.assertEqual(await loc("#roster-burst").input_value(), "B1")
+                await self.assertFits(p)
+                await p.context.close()
+
+        p = await self.open_workspace(390)
+        loc = p.locator
+        await loc("#btn-load-roster").click()
+        await loc("#roster-last").click()
+        await expect(loc("#roster-count")).to_contain_text("第 9 / 9 页")
+        self.items = rows(61)
+        await loc("#btn-load-roster").click()
+        await expect(loc("#roster-count")).to_contain_text("第 5 / 5 页")
+        await expect(loc("#roster-list li")).to_have_count(1)
+        await expect(loc("#roster-list strong")).to_have_text("演示角色061")
+        await loc("#roster-list button").click()
+        await expect(loc("#roster-detail-name")).to_have_text("演示角色061")
+        await loc("#roster-close").click()
+        await expect(loc("#roster-list button")).to_be_focused()
+
+    async def test_empty_response_or_failed_refresh_resets_pager_and_keeps_no_old_rows(self):
+        p = await self.open_workspace(390)
+        loc = p.locator
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                self.items = rows(85)
+                self.roster_fails = False
+                await loc("#btn-load-roster").click()
+                await expect(loc("#roster-count")).to_contain_text("第 1 / 6 页")
+                await loc("#roster-last").click()
+                await expect(loc("#roster-list strong").last).to_have_text("演示角色085")
+
+                self.items = []
+                self.roster_fails = not empty
+                await loc("#btn-load-roster").click()
+                await expect(loc("#roster-count")).to_contain_text("共 0 名角色" if empty else "未能读取角色库")
+                await expect(loc("#roster-list li")).to_have_count(0)
+                await expect(loc("#roster-pages")).to_be_hidden()
+
+        self.items = rows(61)
+        await loc("#btn-load-roster").click()
+        await expect(loc("#roster-count")).to_contain_text("第 1 / 5 页")
+        self.assertEqual(self.apis, ["bootstrap"] + ["roster/load"] * 5)
         self.assertEqual(self.cards, [])
 
     async def test_late_gear_cannot_replace_next_character_or_restore_wrong_row(self):
