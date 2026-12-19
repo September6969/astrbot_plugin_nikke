@@ -478,8 +478,8 @@ import { mountRoster } from "./roster.js";
     mountRoster(apiFetch);
 
     async function buildSoloRaid(source) {
-      const members = el("sr-manual-pool").value;
-      raidUsesAccount = source === "account" && !members.trim();
+      const members = source === "manual" ? el("sr-manual-pool").value : "";
+      raidUsesAccount = source === "account";
       el("sr-trust-badge").textContent = "";
       clearRaidPlan();
       return runResult("solo_raid", "sr-output", "正在编组与调用固定估伤引擎…",

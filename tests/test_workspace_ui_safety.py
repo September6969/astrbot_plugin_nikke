@@ -473,6 +473,29 @@ class WorkspaceBrowserSafety(unittest.TestCase):
         self.assertEqual(self.requests["share/preview"], [])
         self.assertEqual(self.requests["share/confirm"], [])
 
+    def test_account_team_button_does_not_submit_the_previous_manual_pool(self):
+        self.start()
+        self.tab("solo-raid")
+        pool = "丽塔:B1,桑迪:B2,红莲:B3"
+        self.loc("#sr-manual-pool").fill(pool)
+        self.loc("#sr-boss-element").select_option("Iron")
+
+        self.answer("solo-raid/build", {"ok": True, "text": "手工五队"})
+        self.click("#btn-sr-manual")
+        expect(self.loc("#sr-output")).to_have_text("手工五队")
+
+        self.loc("#sr-save-plan").check()
+        self.answer("solo-raid/build", {"ok": True, "text": "账号五队", "saved": True})
+        self.click("#btn-sr-account")
+        expect(self.loc("#sr-output")).to_have_text("账号五队")
+        expect(self.loc("#sr-manual-pool")).to_have_value(pool)
+        self.assertEqual(self.requests["solo-raid/build"], [
+            {"source": "manual", "members": pool, "boss_element": "Iron", "save": False},
+            {"source": "account", "members": "", "boss_element": "Iron", "save": True},
+        ])
+        self.assertEqual(self.requests["share/preview"], [])
+        self.assertEqual(self.requests["share/confirm"], [])
+
     def test_five_team_rebuild_clears_old_details_and_falls_back_to_text(self):
         self.start()
         self.tab("solo-raid")
