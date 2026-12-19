@@ -20,7 +20,9 @@ from typing import Any
 
 from aiohttp import web
 
+from ...features.calendar import feed_rules
 from ...features.calendar.board import build_board, normalize_group, render_board
+from ...features.calendar.time_rules import CalendarTimeRules, resolve_event_status
 from ...features.catalog import public_catalog_payload
 from ...features.counsel.bank import render_counsel_search
 from ...features.favorite_grid.grid import render_ranking
@@ -288,49 +290,70 @@ class HallWebService:
     async def api_calendar(self, request: web.Request) -> web.Response:
         horizon = request.query.get("horizon", "14")
         if self.calendar is None:
-            return web.json_response(
-                {"ok": True, "available": False, "text": "日程服务尚未就绪。"}
-            )
+            return web.json_response({
+                "ok": True, "available": False, "snapshot_state": "service_unavailable",
+                "text": "日程服务尚未就绪。",
+            })
         try:
             snapshot = self.calendar.query_schedule(horizon)
         except ValueError as exc:
             return portal_error("INVALID_HORIZON", str(exc), status=400)
+        available = bool(snapshot.service_available and snapshot.has_snapshot)
         items = []
-        if snapshot.has_snapshot and self.bridge.build_calendar_payload is not None:
+        if available and self.bridge.build_calendar_payload is not None:
             payload = self.bridge.build_calendar_payload(snapshot)
             for page in payload.get("pages", ()) or ():
                 for bucket in ("active_items", "next_items"):
                     for row in page.get(bucket, ()) or ():
-                        items.append(
-                            {
-                                "title": row.get("full_title") or row.get("title") or "",
-                                "time_range": row.get("time_range")
-                                or row.get("start_time_display")
-                                or "时间待确认",
-                                "remaining": row.get("remaining") or "",
-                                "bucket": "进行中" if bucket == "active_items" else "即将开启",
-                            }
+                        items.append({
+                            "title": row.get("full_title") or row.get("title") or "",
+                            "category": row.get("category") or "",
+                            "time_range": row.get("time_range")
+                            or row.get("start_time_display") or "时间待确认",
+                            "remaining": row.get("remaining") or "",
+                            "bucket": "进行中" if bucket == "active_items" else "即将开启",
+                        })
+        elif available:
+            # No image builder: keep the same time window and never treat an event type as a date.
+            ctx = snapshot.context
+            groups = CalendarTimeRules.classify_events(ctx.events, ctx.now, snapshot.horizon_days)
+            for bucket, events in (
+                ("24 小时内结束", groups.ending_soon), ("进行中", groups.active),
+                ("即将开启", groups.upcoming),
+            ):
+                for event in events:
+                    if bucket == "即将开启":
+                        time_range, remaining = feed_rules.upcoming_start(
+                            event.start_at, event.start_precision, ctx.now
                         )
-        elif snapshot.has_snapshot:
-            for ev in snapshot.context.events:
-                items.append(
-                    {
-                        "title": getattr(ev, "title", ""),
-                        "time_range": getattr(ev, "category", ""),
-                        "remaining": "",
-                        "bucket": "",
-                    }
-                )
+                    else:
+                        time_range = feed_rules.active_time_range(
+                            event.start_at, event.end_at, event.start_precision, event.end_precision
+                        )
+                        remaining = event.remaining_display(ctx.now)
+                    items.append({
+                        "title": event.title, "category": feed_rules.display_category_label(event.category),
+                        "time_range": time_range, "remaining": remaining, "bucket": bucket,
+                    })
+        state = "ready" if available else ("no_snapshot" if snapshot.service_available else "service_unavailable")
         return web.json_response(
             {
                 "ok": True,
-                "available": bool(snapshot.service_available and snapshot.has_snapshot),
+                "available": available,
+                "snapshot_state": state,
+                "coverage": snapshot.context.coverage,
+                "freshness": snapshot.context.freshness,
                 "horizon_days": snapshot.horizon_days,
                 "activity_count": snapshot.activity_count,
                 "data_quality": snapshot.data_quality,
                 "last_updated_at": snapshot.last_updated_at,
                 "sync_warning": snapshot.sync_warning,
                 "items": items[:24],
+                "total_in_range": len(items),
+                "unconfirmed_time_count": sum(
+                    resolve_event_status(ev, snapshot.context.now) in {"UNKNOWN", "INVALID"}
+                    for ev in snapshot.context.events
+                ) if available else 0,
                 "fallback_text": snapshot.fallback_text,
             }
         )
@@ -365,7 +388,7 @@ class HallWebService:
 
     async def api_announcements(self, request: web.Request) -> web.Response:
         if self.announcements is None:
-            return web.json_response({"ok": True, "text": "公告服务尚未就绪。"})
+            return web.json_response({"ok": True, "available": False, "text": "公告服务尚未就绪。"})
         locale = request.query.get("locale", "").strip() or None
         category = request.query.get("category", "").strip() or None
         query = request.query.get("q", "").strip() or None
@@ -401,7 +424,12 @@ class HallWebService:
         raw_page = request.query.get("page", "1").strip() or "1"
         if not raw_page.isdigit() or not (1 <= int(raw_page) <= 100):
             return portal_error("INVALID_PAGE", "页码须为正整数", status=400)
-        if not raw_cat or self.guide is None:
+        if self.guide is None:
+            return web.json_response({
+                "ok": True, "available": False, "categories": categories,
+                "entries": [], "text": "攻略资料尚未就绪。",
+            })
+        if not raw_cat:
             return web.json_response(
                 {"ok": True, "categories": categories, "entries": []}
             )
@@ -433,11 +461,15 @@ class HallWebService:
         q = request.query.get("q", "").strip()
         rows = getattr(self.toolbox, "grid_rows", ()) if self.toolbox is not None else ()
         if not q:
-            return web.json_response({"ok": True, "matches": [], "total_rows": len(rows)})
+            return web.json_response({"ok": True, "query": "", "matches": [], "total_rows": len(rows)})
         resolver = self.grid_resolver or (
             getattr(self.toolbox, "grid_resolver", None) if self.toolbox else None
         )
-        matches = resolver.find(rows, q) if resolver is not None else []
+        if resolver is None:
+            return web.json_response({
+                "ok": True, "available": False, "matches": [], "text": "角色资料尚未就绪。",
+            })
+        matches = resolver.find(rows, q)
         items = [
             {
                 "name_code": str(row.get("name_code") or ""),
@@ -459,7 +491,7 @@ class HallWebService:
         tower_name = request.query.get("tower", "无限塔").strip() or "无限塔"
         floor = request.query.get("floor", "").strip()
         if self.tower is None:
-            return web.json_response({"ok": True, "text": "塔层资料尚未就绪。"})
+            return web.json_response({"ok": True, "available": False, "text": "塔层资料尚未就绪。"})
         if not floor:
             return web.json_response(
                 {"ok": True, "text": "请输入楼层，例如：无限塔 100 或 朝圣者 50。"}
@@ -469,7 +501,7 @@ class HallWebService:
 
     async def api_ranking(self, _request: web.Request) -> web.Response:
         if self.toolbox is None or getattr(self.toolbox, "grid_ranking", None) is None:
-            return web.json_response({"ok": True, "text": "本命人气榜尚未就绪。"})
+            return web.json_response({"ok": True, "available": False, "text": "本命人气榜尚未就绪。"})
         rows = self.toolbox.grid_ranking.ranking(limit=10)
         return web.json_response(
             {"ok": True, "rows": list(rows), "text": render_ranking(rows)}

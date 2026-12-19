@@ -41,6 +41,7 @@ from ...features.overload_advice.advisor import (
     simulate,
 )
 from ...features.solo_raid.builder import (
+    SoloRaidError,
     build_five_teams,
     members_from_roster,
     parse_members,
@@ -248,7 +249,7 @@ class WorkspaceWebService:
 
     async def static(self, request: web.Request) -> web.Response:
         name = request.match_info["name"]
-        if name not in {"workspace.css", "workspace.js", "claim.js"}:
+        if name not in {"workspace.css", "workspace.js", "roster.js", "claim.js"}:
             raise web.HTTPNotFound()
         content_type = "text/javascript" if name.endswith(".js") else "text/css"
         return web.Response(
@@ -601,6 +602,7 @@ class WorkspaceWebService:
                 saved = {
                     "season_name": plan.season_name,
                     "saved_at": plan.saved_at,
+                    "source": plan.source,
                     "damage_total": plan.damage_total,
                     "damage_model_label": plan.damage_model_label,
                     "teams": [
@@ -632,18 +634,34 @@ class WorkspaceWebService:
         if self.toolbox is None:
             return portal_error("TOOLBOX_UNAVAILABLE", "单人突袭服务未就绪", status=503)
 
-        source = str(body.get("source", "account")).strip()
-        manual_pool = str(body.get("members", "")).strip()
-        save_plan = bool(body.get("save", False))
+        # 只有旧客户端省略 source 时才根据名单推断；显式账号请求永远不读残留的手工名单。
+        raw_members = body.get("members", "")
+        if "source" in body:
+            source = body["source"]
+            if not isinstance(source, str) or source.strip() not in ("account", "manual"):
+                return portal_error("INVALID_ROSTER_SOURCE", "请选择账号角色库或手工角色池。")
+            source = source.strip()
+        else:
+            if not isinstance(raw_members, str):
+                return portal_error("INVALID_MEMBERS", "手工角色池须为文本名单。")
+            source = "manual" if raw_members.strip() else "account"
+        save_plan = body.get("save", False)
+        if not isinstance(save_plan, bool):
+            return portal_error("INVALID_SAVE", "保存选项须为开启或关闭。")
         live_fn = getattr(self.toolbox, "live_solo_catalog", None)
         catalog = live_fn() if callable(live_fn) else self.toolbox.solo_catalog
         season = catalog.latest() if catalog.available else None
         boss = season.bosses[0] if season and season.bosses else None
 
-        if source == "manual" or manual_pool:
-            if not manual_pool:
-                return portal_error("MISSING_MEMBERS", "请输入手工角色池", status=400)
-            members = parse_members(manual_pool)
+        if source == "manual":
+            if not isinstance(raw_members, str):
+                return portal_error("INVALID_MEMBERS", "手工角色池须为文本名单。")
+            try:
+                members = parse_members(raw_members)
+            except SoloRaidError as exc:
+                return portal_error("INVALID_MEMBERS", str(exc))
+            if not members:
+                return portal_error("MISSING_MEMBERS", "请至少填写一名角色。")
             source_note = "角色来源：工作台手工角色池。"
         else:
             account = self.store.get_account(session.actor_id, with_cookie=True)
@@ -667,6 +685,8 @@ class WorkspaceWebService:
                         merged[f] = meta[f]
                 enriched.append(merged)
             members = members_from_roster(enriched)
+            if not members:
+                return portal_error("ROSTER_EMPTY", "账号未返回可编组角色，未保存方案。", status=422)
             source_note = "角色来源：已绑定账号角色库（已按目录补全爆裂/元素）。"
 
         plan = build_five_teams(
@@ -702,11 +722,12 @@ class WorkspaceWebService:
             elif plan.damage_total is None and est.reason:
                 plan = replace(plan, estimate_note=est.reason)
         if save_plan:
-            self.toolbox.solo_plans.save(session.actor_id, plan)
+            self.toolbox.solo_plans.save(session.actor_id, plan, source=source)
 
         return web.json_response(
             {
                 "ok": True,
+                "source": source,
                 "source_note": source_note,
                 "plan": plan.to_dict(),
                 "text": source_note + "\n" + render_plan(plan, boss=boss),
@@ -1016,12 +1037,31 @@ class WorkspaceWebService:
         assert body is not None
         action = str(body.get("action", "")).strip()
         if action == "toggle_push":
-            enabled = bool(body.get("enabled", True))
-            updated = self.store.set_push(session.actor_id, enabled)
-            return web.json_response({"ok": True, "push_enabled": enabled, "updated": bool(updated)})
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return portal_error("INVALID_PUSH_SETTING", "请选择开启或关闭每日汇总。", status=400)
+            if not self.store.set_push(session.actor_id, enabled):
+                return portal_error(
+                    "PUSH_NOT_SAVED", "每日汇总未保存：当前没有可更新的绑定账号。",
+                    status=409, updated=False,
+                )
+            return web.json_response({"ok": True, "push_enabled": enabled, "updated": True})
         if action == "clear_growth" and self.toolbox is not None:
-            self.toolbox.growth.clear(session.actor_id)
-            self.toolbox.roster_growth.clear(session.actor_id)
+            if body.get("confirm_all") is not True:
+                return portal_error("CLEAR_CONFIRM_REQUIRED", "请先确认清空所有身份的养成历史。", status=400)
+            # The two history stores clear independently; do not report success after a partial write.
+            try:
+                self.toolbox.growth.clear(session.actor_id)
+            except Exception:
+                return portal_error(
+                    "CLEAR_INCOMPLETE", "个人进度历史未全部确认清空，未开始清理角色练度历史。", status=500,
+                )
+            try:
+                self.toolbox.roster_growth.clear(session.actor_id)
+            except Exception:
+                return portal_error(
+                    "CLEAR_INCOMPLETE", "个人进度历史已清空，角色练度历史未全部确认清空。", status=500,
+                )
             return web.json_response({"ok": True, "message": "已清除本人全部养成历史快照。"})
         if action == "feeds" and self.toolbox is not None:
             op = str(body.get("op", "状态")).strip()
