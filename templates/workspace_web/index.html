@@ -34,12 +34,13 @@
       <div class="card">
         <div class="panel-head">
           <h2>账号绑定状态 & 自助绑定</h2>
-          <button id="btn-start-bind" class="btn primary">生成 / 刷新 10 分钟绑定链接</button>
+          <button id="btn-start-bind" class="btn primary" type="button" disabled>生成 / 刷新绑定链接</button>
         </div>
         <div id="bind-summary" class="status-box">等待初始化…</div>
         <div id="bind-flow" class="subcard" hidden>
-          <p>打开一次有效安全绑定页：<a id="bind-link" href="#" target="_blank" rel="noopener">前往绑定页</a> ｜ <a id="bind-ext" href="/download">下载浏览器扩展</a></p>
-          <p id="bind-poll-status" class="muted">等待浏览器完成绑定…</p>
+          <p id="bind-links" hidden><a id="bind-link" target="_blank" rel="noopener noreferrer">前往绑定页</a> ｜ <a id="bind-ext" href="/download">下载浏览器扩展</a></p>
+          <p id="bind-poll-status" class="muted" role="status"></p>
+          <button id="btn-bind-status" class="btn" type="button" hidden disabled>我已完成，检查状态</button>
         </div>
       </div>
 
@@ -111,7 +112,7 @@
         </div>
         <div id="sr-season-banner" class="status-box mb-sm">进入本页自动加载赛季首领、属性弱点与机制提示…</div>
         <div class="inline-form mb-sm">
-          <input id="sr-manual-pool" type="text" class="flex-grow" placeholder="或手工池（例：丽塔:B1,桑迪:B2,红莲:B3,...）">
+          <input id="sr-manual-pool" type="text" class="flex-grow" aria-label="手工角色池" placeholder="或手工池（例：丽塔:B1,桑迪:B2,红莲:B3,...）">
           <select id="sr-boss-element" aria-label="Boss 弱点属性">
             <option value="">Boss 弱点（随已导入赛季/无）</option>
             <option value="Fire">弱点：燃烧 (Fire)</option>
@@ -124,7 +125,23 @@
           <button id="btn-sr-manual" class="btn">按手工池编组</button>
         </div>
         <div id="sr-trust-badge" class="muted"></div>
-        <pre id="sr-output" class="pre-box">点击上方按钮编排五队…</pre>
+        <section id="sr-plan" aria-labelledby="sr-plan-heading" hidden>
+          <h3 id="sr-plan-heading">五队诊断（只读）</h3>
+          <p id="sr-plan-meta" class="muted"></p>
+          <div class="sr-diagnostics">
+            <aside id="sr-notes" aria-labelledby="sr-notes-heading">
+              <h4 id="sr-notes-heading">队伍问题</h4>
+              <nav id="sr-jumps" aria-label="跳到需要核对的队伍" hidden></nav>
+              <ul id="sr-issues" aria-label="队伍问题汇总" hidden></ul>
+              <p id="sr-issues-empty" class="muted" hidden>服务端未标出需核对的队伍。</p>
+            </aside>
+            <div id="sr-teams"></div>
+          </div>
+        </section>
+        <details id="sr-text" open>
+          <summary>查看完整文本结果</summary>
+          <pre id="sr-output" class="pre-box" role="status">点击上方按钮编排五队…</pre>
+        </details>
       </div>
     </section>
 
