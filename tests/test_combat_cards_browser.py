@@ -145,11 +145,26 @@ async def test_combat_cards_on_production_renderer_and_real_chromium():
             assert await page.evaluate("innerWidth === 1600 && document.documentElement.scrollHeight === 900")
             if record.members:
                 assert await page.locator(".portrait-card").count() == 5
-                assert await page.locator(".portrait-card").evaluate_all("""rows=>rows.every(row=>{
-                  const b=row.getBoundingClientRect(), name=row.querySelector('.character-name'), cp=row.querySelector('.combat');
-                  const n=name.getBoundingClientRect(), c=cp.getBoundingClientRect();
-                  return n.bottom<=b.bottom+1 && c.bottom<=b.bottom+1 && n.right<c.left;
+                slots = await page.locator(".portrait-card").evaluate_all("""rows=>rows.map(row=>{
+                  const bounds = row.getBoundingClientRect();
+                  const name = row.querySelector('.character-name');
+                  const level = row.querySelector('.level');
+                  const cp = row.querySelector('.combat');
+                  const n=name.getBoundingClientRect(), c=cp.getBoundingClientRect(), l=level.getBoundingClientRect();
+                  const value = document.createRange();
+                  value.selectNodeContents(cp);
+                  const numbers = [...value.getClientRects()];
+                  return {
+                    name: name.textContent,
+                    levelsReadable: parseFloat(getComputedStyle(level).fontSize) * 432 / innerWidth >= 10,
+                    contained: [n,c,l].every(box => box.top >= bounds.top && box.bottom <= bounds.bottom+1),
+                    separate: n.right < c.left && (l.right <= c.left || c.bottom <= l.top+1),
+                    powerFits: numbers.length === 1 && numbers.every(r => r.left >= c.left-1 && r.right <= c.right+1),
+                  };
                 })""")
+                assert all(s["levelsReadable"] and s["contained"] and s["separate"] and s["powerFits"]
+                           for s in slots), (case, slots)
+                assert await page.locator(".campaign-context .state-available").text_content() == "历史阵容"
                 assert await page.locator(".metric-value").text_content() == f"{record.total_combat:,}"
                 assert await page.locator(".metric-value").evaluate("""value=>{
                     const range=document.createRange();
@@ -163,6 +178,8 @@ async def test_combat_cards_on_production_renderer_and_real_chromium():
                 assert await page.locator(".mode").text_content() == "难度待确认"
                 assert await page.locator(".metric-value").text_content() == "—"
                 assert await page.locator(".empty-state").count() == 1
+                label = {"unavailable": "暂无可查询阵容", "rate_limited": "请求过频", "error": "查询不可用"}[case]
+                assert await page.locator(".campaign-context .badge").text_content() == label
 
         for case, count in (("full", 25), ("missing", 1), ("zero", 1)):
             plan = solo_plan(case)

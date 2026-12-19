@@ -18,12 +18,14 @@
 }
 .campaign header .muted, .campaign header .metric-label { color:#c5d4e4; }
 .campaign .eyebrow { font-size: var(--font-min); line-height:1.2; }
+.campaign-context { display:flex; align-items:center; flex-wrap:wrap; gap:6px 18px; }
 .title-line { display:flex; align-items:center; gap:26px; min-width:0; }
 .campaign h1 { font-size:76px; line-height:1.08; letter-spacing:-2px; overflow-wrap:anywhere; }
 .record-label { border-left:1px solid #59748d; padding-left:28px; text-align:right; }
 .campaign .metric-label { font-size: var(--font-min); line-height:1.2; letter-spacing:0; }
 .campaign .metric-value { font-size:65px; line-height:1.12; letter-spacing:-.6px; white-space:nowrap; }
 .campaign .badge { font-size: var(--font-min); padding:3px 10px; line-height:1.22; border-radius:6px; }
+.campaign-context .badge { background:#f5f8fc; }
 .campaign .badge.mode { color:#fff; border:0; background:#386485; font-size:52px; line-height:1; padding:6px 14px; letter-spacing:0; }
 .campaign.hard .badge.mode { background:#884923; }
 .campaign.unknown .badge.mode { background:#53677f; }
@@ -33,11 +35,11 @@
 .summary-note { font-size: var(--font-min); color:var(--muted); }
 .cards { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:repeat(5,minmax(0,1fr)); gap:8px; min-height:0; }
 .campaign .portrait-card {
-  display:grid; grid-template-columns:142px minmax(0,1fr); gap:18px; align-items:center; min-height:0;
+  display:grid; grid-template-columns:156px minmax(0,1fr); gap:18px; align-items:center; min-height:0;
   border:1px solid var(--line); border-left:5px solid var(--accent); border-radius:13px;
   clip-path:none; padding:4px 12px;
 }
-.campaign .portrait { width:142px; height:94px; padding-left:45px; border-radius:8px; background:#e0eaf3; }
+.campaign .portrait { width:156px; height:94px; padding-left:45px; border-radius:8px; background:#e0eaf3; }
 .campaign .portrait img { object-fit:contain; }
 .campaign .placeholder { color:#596f89; }
 .campaign .slot {
@@ -49,28 +51,35 @@
   min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 302px;
   grid-template-rows:auto auto; align-items:center; gap:0 16px; padding:0 12px 0 0;
 }
-.campaign .level { grid-column:1; grid-row:2; font-size:29px; line-height:1.12; color:var(--muted); }
+.campaign .level { grid-column:1; grid-row:2; font-size:38px; line-height:1.05; color:var(--muted); white-space:nowrap; }
 .campaign .character-name {
-  grid-column:1; grid-row:1; height:auto; margin:0; font-size:42px; font-weight:800; line-height:1.12;
+  grid-column:1; grid-row:1; min-width:0; height:auto; margin:0; font-size:42px; font-weight:800; line-height:1.12;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 .campaign .character-name.long-name { font-size:38px; line-height:1.10; }
 .campaign .combat {
   grid-column:2; grid-row:1 / span 2; align-self:center; margin:0;
-  color:#183d62; text-align:right; font-size:46px; line-height:1.12; overflow-wrap:anywhere;
+  color:#183d62; text-align:right; font-size:46px; line-height:1.12; white-space:nowrap; overflow-wrap:normal;
 }
 /* 两行长名时，等级和战力一起保留在右栏。 */
 .campaign .portrait-info.two-line .level { grid-column:2; grid-row:2; text-align:right; }
 .campaign .portrait-info.two-line .combat { grid-row:1; }
-.campaign .portrait-info.two-line .character-name { grid-row:1 / span 2; }
+.campaign .portrait-info.two-line .character-name {
+  grid-row:1 / span 2; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  white-space:normal; max-height:2.2em;
+}
 .campaign .empty-state { background:var(--panel); border:1px solid var(--line); border-radius:16px; min-height:0; height:100%; padding:36px 40px; gap:16px; }
 .campaign .empty-state h2 { font-size:56px; }
 .campaign .empty-state p { font-size:34px; }
 .campaign .footer-meta { font-size: var(--font-min); line-height:1.2; white-space:nowrap; align-items:center; }
 .campaign .footer-meta > span { overflow:hidden; text-overflow:ellipsis; }
 </style></head>
-<body><main class="campaign theme-light {{ 'hard' if mode == 'HARD' else 'normal' if mode == 'NORMAL' else 'unknown' }}">
+<body class="theme-light"><main class="campaign {{ 'hard' if mode == 'HARD' else 'normal' if mode == 'NORMAL' else 'unknown' }}">
   <header>
-    <div><div class="eyebrow muted">战役通关记录 · 关卡</div><div class="title-line"><h1>{{ stage }}</h1>{{ mode_badge(mode_label) }}</div></div>
+    <div>
+      <div class="campaign-context"><span class="eyebrow muted">战役通关记录 · 关卡</span>{{ status_badge(status_code, status_label) }}</div>
+      <div class="title-line"><h1>{{ stage }}</h1>{{ mode_badge(mode_label) }}</div>
+    </div>
     <div class="record-label">{{ metric('队伍总战力', total_combat) }}</div>
   </header>
   {% if available %}

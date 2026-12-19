@@ -54,18 +54,28 @@ async def test_long_name_has_a_separate_row_from_existing_readouts():
                 metric = await page.evaluate("""()=>{
                     const rect = s => document.querySelector(s).getBoundingClientRect();
                     const {bottom: titleBottom, height: titleHeight} = rect('.slot-character-name h1');
+                    const battle = rect('.slot-battle-power'), stars = rect('.slot-rarity-stars');
+                    const firstIcon = rect('.icon-slot-1');
+                    const number = document.createRange();
+                    number.selectNodeContents(document.querySelector('.slot-battle-power b'));
+                    const digits = number.getBoundingClientRect();
                     const readingSlots = ['.slot-battle-power','.slot-rarity-stars','.icon-slot-1'].map(rect);
                     return {
                       titleHeight, titleBottom,
                       minSlotTop: Math.min(...readingSlots.map(b=>b.top)),
                       maxSlotBottom: Math.max(...readingSlots.map(b=>b.bottom)),
                       containerBottom:rect('.identity').bottom,
+                      powerWithinItsSlot: digits.left >= battle.left && digits.right <= battle.right,
+                      powerStarsGap: stars.left - battle.right,
+                      starsFirstIconGap: firstIcon.left - stars.right,
                       battleTop:parseFloat(getComputedStyle(document.querySelector('.slot-battle-power')).top),
                       equipmentTop:rect('.equipment-grid').top,
                       broken:[...document.images].filter(i=>!i.complete||!i.naturalWidth).length
                     };
                 }""")
                 assert metric["containerBottom"] >= metric["maxSlotBottom"]
+                assert metric["powerWithinItsSlot"], (name, metric)
+                assert metric["powerStarsGap"] >= 4 and metric["starsFirstIconGap"] >= 4, (name, metric)
                 assert metric["minSlotTop"] - metric["titleBottom"] >= 4, (name,data["name_fit"],metric)
                 assert metric["broken"] == 0 and not external
                 assert (await page.locator("h1").text_content()) == name
