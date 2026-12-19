@@ -39,13 +39,21 @@ class IconAssetService:
 
     def get_equipment_icon(self, slot, equipment_id) -> Image.Image:
         resource = self.env.registry.resolve("equipment", equipment_id)
-        if resource is None:
-            image = self.env.load("slots", slot)
-            return image if image is not None else self.env.fallback(slot)
-        url = game_resource_url(f"icon/equip/{resource}.webp")
-        image = self.env.load("equipment", str(equipment_id), url, allow_source=False)
-        if image is None:
-            image = self.env.load("slots", slot)
+        if resource is not None:
+            # 延续按装备 ID 的历史缓存优先级，再读取已登记资源名对应的内置图标。
+            relative = f"equipment/{self.env.key(equipment_id)}.png"
+            image = self.env.load_cached(relative)
+            if image is not None:
+                return image
+            source = f"icon/equip/{resource}.webp"
+            image = self.env.load_cached(source)
+            if image is not None:
+                return image
+            # 内置缺失时仍由原下载器按配置与预算走同一个官方地址，不启用泛用 sources。
+            image = self.env.load_path(relative, game_resource_url(source))
+            if image is not None:
+                return image
+        image = self.env.load("slots", slot)
         return image if image is not None else self.env.fallback(slot)
 
     def icon(self, kind, key, fallback, url="", *, allow_source=True) -> Image.Image:
