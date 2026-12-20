@@ -35,6 +35,7 @@ class AstrBotRuntimeAdapterTests(unittest.IsolatedAsyncioTestCase):
                 nikke_db=SimpleNamespace(
                     get_l2d_index=Mock(return_value={"synthetic": True}),
                     get_l2d_file_tree=Mock(return_value={"synthetic": True}),
+                    note_official_directory=Mock(), retry_pending_metadata=Mock(),
                 ),
             ),
             voice_application=SimpleNamespace(

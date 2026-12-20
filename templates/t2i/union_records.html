@@ -1,1 +1,44 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1080"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'"><style><!-- SHARED_CSS --><!-- RAID_CSS --></style></head><body><main><header class="header"><div class="eyebrow">联盟突袭 · 贡献分析</div><h1>{{ guild|e }}</h1><p class="scope">{{ scope|e }}</p></header><section class="panel"><div class="heading"><h2>成员贡献排行</h2><span class="page">{{ page }} / {{ pages }} 页</span></div><p class="muted">已返回总伤害 {{ total_damage }} · 贡献比例仅在此范围内计算</p>{% if excluded %}<p class="note">{{ excluded }} 条无效记录未纳入统计</p>{% endif %}{% if rows %}<table><thead><tr><th>排名</th><th>成员</th><th>伤害</th><th>贡献</th><th>记录</th></tr></thead><tbody>{% for row in rows %}<tr><td class="rank">{{ row.rank }}</td><td>{{ row.nickname|e }}</td><td>{{ row.damage }}</td><td class="share-cell"><span class="share-value">{{ row.share|e }}</span>{% if row.share_bar is not none %}<div class="share-track" aria-hidden="true"><span style="width:{{ row.share_bar }}%"></span></div>{% endif %}</td><td>{{ row.records }} 条</td></tr>{% endfor %}</tbody></table>{% else %}<div class="empty">暂无返回记录，不表示本赛季未战斗</div>{% endif %}</section><section class="panel"><h2>出刀情况</h2><p>{{ no_attack.label }}</p><p class="scope">{{ no_attack.detail }}</p>{% if no_attack.members %}<div class="chips">{% for name in no_attack.members %}<span class="chip">{{ name|e }}</span>{% endfor %}</div>{% endif %}</section><footer class="footer">更新于 {{ updated|e }}<br>/妮姬 突袭 排名 [页码] · /妮姬 突袭 我的</footer></main></body></html>
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1080">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'">
+<style><!-- SHARED_CSS --><!-- RAID_CSS --></style></head><body>
+<main class="union-card">
+  <header class="mast">
+    <div class="mast-line"><p class="mast-label">联盟突袭 / 贡献排行</p><span class="page">第 {{ page }} / {{ pages }} 页</span></div>
+    <h1>{{ guild }}</h1><p class="scope">{{ scope }}</p>
+  </header>
+  <section class="panel">
+    <h2>返回范围汇总</h2>
+    <dl class="raid-metrics">
+      <div><dt class="scope">总伤害</dt><dd>{{ total_damage if rows or total_damage != '0' else '无记录' }}</dd></div>
+      <div><dt class="scope">成员出刀情况</dt><dd class="metric-text">
+        {% if no_attack.status == 'HAS_UNATTACKED' %}{{ no_attack.count }} 人未出刀
+        {% elif no_attack.status == 'ALL_ATTACKED' %}全员已有记录
+        {% else %}无法确认{% endif %}
+      </dd></div>
+    </dl>
+    {% if excluded %}<p class="note">{{ excluded }} 条无效记录未纳入统计</p>{% endif %}
+  </section>
+  <section class="panel">
+    <h2>成员贡献排行</h2><p class="scope">贡献按返回记录计算，不代表完整赛季；同伤害共用名次。</p>
+    {% if rows %}
+    <table class="rank-table">
+      <thead><tr><th>名次</th><th>成员</th><th class="num">伤害</th><th class="num">占比</th><th class="num">记录</th></tr></thead>
+      <tbody>{% for row in rows %}
+        <tr>
+          <td class="rank">{{ row.rank }}{% if row.tied is defined and row.tied %}<span class="tie">并列</span>{% endif %}</td>
+          <td class="person">{{ row.nickname }}</td><td class="num damage">{{ row.damage }}</td>
+          <td class="num share-cell"><span class="share-value">{{ row.share }}</span>{% if row.share_bar is not none %}<div class="share-track" aria-hidden="true"><span style="width:{{ row.share_bar }}%"></span></div>{% endif %}</td>
+          <td class="num record-count">{{ row.records }} 条</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+    {% else %}<p class="empty">暂无返回记录，不表示本赛季未战斗</p>{% endif %}
+  </section>
+  <section class="panel">
+    <div class="panel-line"><h2>出刀核对</h2><span class="state {{ 'state-caution' if no_attack.status == 'HAS_UNATTACKED' else ('state-good' if no_attack.status == 'ALL_ATTACKED' else 'state-unknown') }}">{{ no_attack.label }}</span></div>
+    <p class="scope">{{ no_attack.detail }}</p>
+    {% if no_attack.members %}<div class="attendance-list">{% for name in no_attack.members %}<span>{{ name }}</span>{% endfor %}</div>{% endif %}
+  </section>
+  <footer class="raid-foot">{% if updated %}<p>更新于 {{ updated }}</p>{% endif %}<p>/妮姬 突袭 排名 [页码] · /妮姬 突袭 我的</p></footer>
+</main></body></html>

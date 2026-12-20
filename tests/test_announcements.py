@@ -103,9 +103,8 @@ class AnnouncementServiceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_empty_cache_returns_not_ready_message(self):
         service = AnnouncementService()
-        not_ready = "功能尚未就绪，正在同步官方数据，请稍候。"
-        self.assertEqual(service.format_announcements_text(), not_ready)
-        self.assertEqual(service.format_schedule_text(), not_ready)
+        self.assertEqual(service.format_announcements_text(), "正在同步官方公告数据，稍等一会再试试吧。")
+        self.assertEqual(service.format_schedule_text(), "功能尚未就绪，正在同步官方数据，请稍候。")
 
     def test_disk_cache_load_and_save_with_update_time(self):
         import tempfile
@@ -323,7 +322,8 @@ class AnnouncementReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(replies), 1)
                     expected = "官方源不可用" if error is None else "超时" if isinstance(error, asyncio.TimeoutError) else "测试同步异常"
                     self.assertIn(expected, replies[0])
-                    self.assertIn("没有可用缓存", replies[0])
+                    self.assertTrue(replies[0].startswith("暂时拉不到官方公告："))
+                    self.assertIn("请稍后再试", replies[0])
                     self.assertNotIn("正在同步", replies[0])
                     announcements.sync_from_source.assert_awaited_once()
 

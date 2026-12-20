@@ -65,3 +65,7 @@ font-synthesis: none;
 - **Barlow Condensed**: [Barlow Project](https://github.com/jpt/barlow)
 - **Rajdhani**: [Indian Type Foundry - Rajdhani](https://github.com/itfoundry/rajdhani)
 - **Noto Sans S Chinese 1.000**（`ReplicaSans.otf` 的来源，Adobe 与 Google 的 Noto Sans CJK 早期版本）：上游下载地址待确认。
+
+### 角色卡的 Rajdhani Bold 传输格式
+
+随附的 `Rajdhani-Bold.woff` 是同目录 OFL 字体 `Rajdhani-Bold.ttf` 的全字库无损封装。没有裁字、改字形、换字体或移除 hinting，许可证仍见 `OFL-Rajdhani.txt`。可用 `fontTools.ttLib.TTFont(..., recalcTimestamp=False, recalcBBoxes=False)` 读取原件，设 `flavor="woff"` 并 `save(..., reorderTables=False)` 重建。门禁解压并逐表对照原 TTF。

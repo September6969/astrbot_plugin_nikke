@@ -301,7 +301,7 @@ class CharacterT2IPayloadBuilder:
             barlow_semibold_font,
             noto_font_700,
             noto_font_800,
-            rajdhani_font,
+            rajdhani_card_font,
             rajdhani_semibold_font,
             replica_font,
         )
@@ -319,7 +319,7 @@ class CharacterT2IPayloadBuilder:
         loaders = {
             "barlow": ("font_barlow", barlow_font),
             "barlow_sb": ("font_barlow_sb", barlow_semibold_font),
-            "rajdhani": ("font_rajdhani", rajdhani_font),
+            "rajdhani": ("font_rajdhani", rajdhani_card_font),
             "rajdhani_sb": ("font_rajdhani_sb", rajdhani_semibold_font),
         }
         for family, (key, loader) in loaders.items():

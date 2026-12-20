@@ -1,4 +1,5 @@
 """突袭展示分析：保留可核实数值，不把未知覆盖当成完整战况。"""
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from math import ceil
@@ -92,6 +93,8 @@ def paginate(data, page=1, *, member=False):
         for p in result.participants:
             p.attacks = sorted(p.attacks, key=lambda a: (a.day is None, a.day or 0))[start:start + size]
     else:
+        ranks = Counter(p.rank for p in data.participants if p.rank > 0)
+        result.tied_ranks = tuple(rank for rank, n in ranks.items() if n > 1)
         result.participants = result.participants[start:start + size]
     return result
 

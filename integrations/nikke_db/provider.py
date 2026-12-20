@@ -20,6 +20,8 @@ from urllib.parse import quote
 import httpx
 import asyncio
 from ..spine.deadline import remaining
+from .freshness import MetadataRefresh
+from .index_view import IndexView, unique_object_fields, write_index
 
 try:
     from ...features.character.master_resolver import CharacterMasterResolver
@@ -85,11 +87,15 @@ class NikkeDbProvider:
         self._locks: dict[str, threading.Lock] = {}
         self._global_lock = threading.Lock()
 
-        self._index: dict[str, dict] | None = None
+        self._index: IndexView | None = None
+        self._rejected_index_ids: frozenset[str] = frozenset()
         self._index_loaded_at: float = 0
         self._l2d_tree: dict[str, object] | None = None
         self._l2d_tree_loaded_at: float = 0
         self._tree_lock = threading.Lock()
+        self._index_lock = threading.Lock()
+        journal = self.cache_dir / "nikke-db" / "index" / "directory-refresh.json" if remote else None
+        self.metadata = MetadataRefresh(lambda: time.monotonic(), lambda: time.time(), journal=journal)
 
         self.costume_errors: list[str] = []
         self.costume_character_map: dict[str, str] = {}
@@ -333,67 +339,219 @@ class NikkeDbProvider:
             parts.append(str(animation))
         return "_".join(parts)
 
-    def get_l2d_index(self, *, allow_remote: bool = True) -> dict[str, dict]:
+    def note_official_directory(self, rows):
+        if self.remote:
+            return self.metadata.note_directory((self.normalize_resource_id(row.get("resource_id")) for row in rows
+                                                if isinstance(row, dict)), self._refresh_metadata)
+        return None
+
+    def request_metadata_refresh(self, key):
+        if self.remote and self.metadata.valid(key):
+            return self.metadata.submit((key,), self._refresh_metadata)
+        return None
+
+    def retry_pending_metadata(self):
+        # 复用调度器时钟；没有真实缺图时不产生任何网络请求。
+        return self.metadata.submit((), self._refresh_metadata) if self.remote else None
+
+    def _refresh_metadata(self, local_only=False):
+        deadline = time.monotonic() + 15
+        try:
+            if not local_only:
+                self.get_l2d_index(_force=True, deadline=deadline)
+                self.get_l2d_file_tree(_force=True, deadline=deadline)
+                # 直接查询仍走原来的小队列；非就绪响应不会清理该身份。
+                self.metadata.ready([
+                    key for key in self.metadata.targets()
+                    if self.resolve_spine_bundle_source(key, allow_remote=False, deadline=deadline) is not None
+                ])
+            self._check_directory_snapshot(deadline)
+        except TimeoutError:
+            # 未核验部分已经记账。定时器下次从本地树断点继续，不增加网络预算。
+            logger.info("素材元数据复查超过预算")
+
+    def _check_directory_snapshot(self, deadline):
+        revision, batch = self.metadata.directory_batch()
+        if not batch:
+            return
+        tree = self.get_l2d_file_tree(allow_remote=False, deadline=deadline) if revision else None
+        current = tree is not None and tree.get("commit_sha") == revision
+        # 先按目录建一次分组，避免每个新编号都把整棵文件树重新扫描一遍。
+        by_id = {}
+        if current:
+            for row in tree["entries"]:
+                by_id.setdefault(row["path"].split("/", 2)[1], []).append(row)
+        progressed = False
+        try:
+            while batch:
+                results = []
+                try:
+                    for key in batch:
+                        remaining(deadline)
+                        source = self._bundle_in_snapshot(key, "setup", revision, by_id.get(key, [])) if current else None
+                        results.append((key, source is not None if current else None))
+                finally:
+                    if results:
+                        self.metadata.directory_checked(results)
+                        progressed = True
+                _, batch = self.metadata.directory_batch()
+        finally:
+            if progressed:
+                self.metadata.checkpoint_directory()
+
+    def metadata_status(self):
+        state = self.metadata.status()
+        state["tree_commit"] = (self._l2d_tree or {}).get("commit_sha")
+        view = self._index
+        state["index_ambiguous_count"] = len(self._rejected_index_ids | (view.ambiguous.keys() if view else set()))
+        for key, failure in (("index", "index:l2d"), ("tree", "index:l2d-tree")):
+            state["sources"][key]["retry_in"] = max(state["retry_in"], self._failed.get(failure, 0) - time.monotonic())
+        return state
+
+    def metadata_health(self):
+        from datetime import datetime, timezone
+        from math import ceil
+        def stamp(t):
+            return datetime.fromtimestamp(t, timezone.utc).strftime("%m-%d %H:%MZ") if t else "无"
+        state = self.metadata_status()
+        mode = "允许联网" if self.remote else "离线"
+        tree = (state["tree_commit"] or "未知")[:12]
+        rows = [f"素材元数据：{mode} · 树版本={tree} · 待复查身份={state['pending']}"
+                f" · 排队身份={state['backlog']} · 索引歧义 ID={state['index_ambiguous_count']}"]
+        if state["directory_unverified"]:
+            rows.append(f"最终一轮未能核验，已用完复查预算：累计 {state['directory_unverified']} 个；可按需重新查询。")
+        if state["directory_unpublished"]:
+            rows.append(f"已用完复查预算，最后一次有效文件树仍未配齐：累计 {state['directory_unpublished']} 项。")
+        if state["directory_over_capacity"]:
+            rows.append("目录或待查身份超过容量，未推进目录水位；请检查官方目录，下次读取时重试。")
+        if not state["directory_durable"]:
+            rows.append("目录复查进度暂未持久化，请检查缓存目录。")
+        for key, label in (("index", "索引"), ("tree", "文件树")):
+            src = state["sources"][key]
+            rows.append(f"{label}：读取={src['last_read']}，尝试={stamp(src['attempt_at'])}，上次取回={stamp(src['fetched_at'])}，"
+                        f"结果={src['result']}，下次按需复查等待={ceil(src['retry_in'])}秒")
+        return "\n".join(rows)
+
+    def close(self):
+        self.metadata.close()
+
+    def _fetch_index(self, deadline):
+        async def fetch():
+            async with asyncio.timeout(remaining(deadline)):
+                async with httpx.AsyncClient(timeout=remaining(deadline, 5)) as client:
+                    try:
+                        response = await client.get(self.INDEX_URL)
+                        response.raise_for_status()
+                    except httpx.HTTPError as exc:
+                        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                            raise
+                        response = await client.get(self.INDEX_PAGES_URL, timeout=remaining(deadline, 5))
+                        response.raise_for_status()
+                    return response.json(object_pairs_hook=unique_object_fields)
+        return asyncio.run(fetch())
+
+    def _visible_index(self):
+        view = self._index
+        if view is None:
+            return {}
+        rejected = self._rejected_index_ids
+        if rejected and rejected & view.entries.keys():
+            return {k: row for k, row in view.entries.items() if k not in rejected}
+        return view.entries
+
+    def get_l2d_index(self, *, allow_remote=True, _force=False, deadline=None):
+        timeout = remaining(deadline)
+        if not self._index_lock.acquire(timeout=0 if not allow_remote else timeout if timeout is not None else -1):
+            if not allow_remote:
+                return self._visible_index()
+            raise TimeoutError("等待素材索引超出预算")
+        try:
+            return self._get_l2d_index(allow_remote=allow_remote, _force=_force, deadline=deadline)
+        finally:
+            self._index_lock.release()
+
+    def _get_l2d_index(self, *, allow_remote: bool, _force: bool, deadline) -> dict[str, dict]:
         """读取 L2D 索引；角色卡路径可明确禁止为单个角色触发索引网络请求。"""
         now = time.monotonic()
-        if self._index is not None and (now - self._index_loaded_at) < self.INDEX_TTL:
-            return self._index
+        if self._index is not None and not _force and (now - self._index_loaded_at) < self.INDEX_TTL:
+            self.metadata.read("index", "memory")
+            return self._visible_index()
 
         index_file = self.cache_dir / "nikke-db" / "index" / "l2d.json"
-        cached = {}
+        cached = self._index
+        mtime_ns = None
         try:
-            age = max(0.0, time.time() - index_file.stat().st_mtime)
-            cached = self._parse_l2d_index(json.loads(index_file.read_text(encoding="utf-8")))
-            if cached and age < self.INDEX_TTL:
-                self._index = cached
+            stat = index_file.stat()
+            mtime_ns = stat.st_mtime_ns
+            age = max(0.0, time.time() - stat.st_mtime)
+            raw = json.loads(index_file.read_text(encoding="utf-8"), object_pairs_hook=unique_object_fields)
+            disk = IndexView.parse(raw, cache=True)
+            if self._index is None or now - age >= self._index_loaded_at:
+                self._index = cached = disk
                 self._index_loaded_at = now - age
-                return cached
+                self.metadata.read("index", "disk", time.time() - age)
+                if age < self.INDEX_TTL and not _force:
+                    return self._visible_index()
         except (OSError, ValueError):
             pass
 
-        if allow_remote and self.remote and not self.is_failed("index:l2d"):
+        if allow_remote and self.remote and not self.is_failed("index:l2d") and self.metadata.begin("index", _force):
             try:
-                with httpx.Client(timeout=5) as client:
-                    try:
-                        resp = client.get(self.INDEX_URL)
-                        resp.raise_for_status()
-                    except httpx.HTTPError:
-                        resp = client.get(self.INDEX_PAGES_URL)
-                        resp.raise_for_status()
-                    data = resp.json()
-                parsed = self._parse_l2d_index(data)
-                if not parsed:
-                    raise ValueError("Nikke-DB L2D 索引没有有效条目")
-                index_file.parent.mkdir(parents=True, exist_ok=True)
-                temporary = index_file.with_name(f".{index_file.name}.{threading.get_ident()}.tmp")
-                try:
-                    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                    temporary.replace(index_file)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                if deadline is None:
+                    with httpx.Client(timeout=5) as client:
+                        try:
+                            resp = client.get(self.INDEX_URL)
+                            resp.raise_for_status()
+                        except httpx.HTTPError as exc:
+                            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                                raise
+                            resp = client.get(self.INDEX_PAGES_URL)
+                            resp.raise_for_status()
+                        data = resp.json(object_pairs_hook=unique_object_fields)
+                else:
+                    data = self._fetch_index(deadline)
+                parsed = IndexView.parse(data)
+                # 新快照落盘失败时，已观察到的歧义也不能在这个进程借旧记录恢复成“唯一”。
+                guarded = self.VERIFIED_SPINE_VERSIONS.keys() | (cached.entries.keys() if cached else set())
+                self._rejected_index_ids = frozenset(parsed.ambiguous) | (self._rejected_index_ids & guarded)
+                if not parsed.entries:
+                    if cached is None:
+                        self._index = parsed
+                        write_index(index_file, data, deadline, keep_mtime_ns=0)
+                    else:
+                        candidate, changed = cached.quarantine_previous(parsed, self.VERIFIED_SPINE_VERSIONS)
+                        self._index = candidate
+                        if changed:
+                            write_index(index_file, candidate.as_rows(), deadline, keep_mtime_ns=mtime_ns or 0)
+                    raise ValueError("索引没有可唯一确定的记录")
+                write_index(index_file, data, deadline)
                 self._index = parsed
+                self._rejected_index_ids = frozenset()
                 self._index_loaded_at = time.monotonic()
-                return parsed
+                self.metadata.done("index")
+                return parsed.entries
+            except TimeoutError as exc:
+                self.metadata.done("index", exc)
+                raise
             except (httpx.HTTPError, OSError, ValueError) as exc:
+                self.metadata.done("index", exc)
                 logger.info("Nikke-DB L2D index unavailable: %s", type(exc).__name__)
                 self.mark_failed("index:l2d", 300)
 
         # 过期数据可继续展示，读取旧数据不延长刷新期限。
-        return cached
+        return self._visible_index()
 
-    @staticmethod
-    def _parse_l2d_index(data: object) -> dict[str, dict]:
-        if isinstance(data, list):
-            return {item["id"]: item for item in data if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]}
-        if isinstance(data, dict):
-            return {key: item for key, item in data.items() if isinstance(key, str) and key and isinstance(item, dict)}
-        return {}
+    def index_id_ambiguous(self, key: str) -> bool:
+        view = self._index
+        return key in self._rejected_index_ids or (view is not None and key in view.ambiguous)
 
     def resolve_spine_version(
         self, character_id: str, *, allow_remote: bool = True
     ) -> float | str | None:
         """解析 Spine 版本；默认可刷新索引，角色卡热路径应传 ``False``。"""
         index = self.get_l2d_index(allow_remote=allow_remote)
+        if self.index_id_ambiguous(character_id):
+            return None
         entry = index.get(character_id)
         verified = self.VERIFIED_SPINE_VERSIONS.get(character_id)
         if verified is not None:
@@ -442,21 +600,24 @@ class NikkeDbProvider:
         validated.sort(key=lambda row: row["path"])
         return {"commit_sha": commit_sha, "tree_sha": tree_sha, "entries": validated}
 
-    def get_l2d_file_tree(self, *, allow_remote: bool = True, deadline: float | None = None) -> dict[str, object] | None:
+    def get_l2d_file_tree(self, *, allow_remote: bool = True, deadline: float | None = None, _force: bool = False) -> dict[str, object] | None:
         timeout = remaining(deadline)
-        acquired = self._tree_lock.acquire(timeout=timeout if timeout is not None else -1)
+        acquired = self._tree_lock.acquire(timeout=0 if not allow_remote else timeout if timeout is not None else -1)
         if not acquired:
+            if not allow_remote:
+                return self._l2d_tree
             raise TimeoutError("等待 Spine 文件树超出总预算")
         try:
-            return self._get_l2d_file_tree(allow_remote=allow_remote, deadline=deadline)
+            return self._get_l2d_file_tree(allow_remote=allow_remote, deadline=deadline, _force=_force)
         finally:
             self._tree_lock.release()
 
-    def _get_l2d_file_tree(self, *, allow_remote: bool, deadline: float | None) -> dict[str, object] | None:
+    def _get_l2d_file_tree(self, *, allow_remote: bool, deadline: float | None, _force: bool) -> dict[str, object] | None:
         """读取缓存或 GitHub 的固定 L2D 文件树；不依赖推测的文件名。"""
         now = time.time()
         remaining(deadline)
-        if self._l2d_tree is not None and now - self._l2d_tree_loaded_at < self.L2D_TREE_TTL:
+        if self._l2d_tree is not None and not _force and now - self._l2d_tree_loaded_at < self.L2D_TREE_TTL:
+            self.metadata.read("tree", "memory")
             return self._l2d_tree
 
         cache_path = self.cache_dir / "nikke-db" / "index" / "l2d-tree.json"
@@ -465,14 +626,17 @@ class NikkeDbProvider:
             raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
             cached = self._validated_l2d_tree(raw_cache)
             fetched_at = raw_cache.get("fetched_at") if isinstance(raw_cache, dict) else None
-            if cached is not None and isinstance(fetched_at, (int, float)) and now - fetched_at < self.L2D_TREE_TTL:
-                self._l2d_tree = cached
-                self._l2d_tree_loaded_at = min(fetched_at, now)
-                return cached
+            if cached is not None:
+                stamp = min(fetched_at, now) if type(fetched_at) in (int, float) and 0 < fetched_at <= now + self.L2D_TREE_TTL else 0
+                if self._l2d_tree is None or stamp >= self._l2d_tree_loaded_at:
+                    self._l2d_tree, self._l2d_tree_loaded_at = cached, stamp
+                    self.metadata.read("tree", "disk", stamp)
+                if not _force and now - self._l2d_tree_loaded_at < self.L2D_TREE_TTL:
+                    return self._l2d_tree
         except (OSError, UnicodeError, ValueError):
             pass
 
-        if allow_remote and self.remote and not self.is_failed("index:l2d-tree"):
+        if allow_remote and self.remote and not self.is_failed("index:l2d-tree") and self.metadata.begin("tree", _force):
             try:
                 commit_sha, tree_sha, tree_response = self._fetch_remote_l2d_tree(deadline)
                 tree_response.raise_for_status()
@@ -481,17 +645,20 @@ class NikkeDbProvider:
                 tree_payload = tree_response.json()
                 if not isinstance(tree_payload, dict) or tree_payload.get("truncated") is not False:
                     raise ValueError("GitHub L2D tree 不完整")
+                if "sha" in tree_payload and tree_payload["sha"] != tree_sha:
+                    raise ValueError("树版本不匹配")
                 raw_entries = tree_payload.get("tree")
                 if not isinstance(raw_entries, list) or len(raw_entries) > 20000:
                     raise ValueError("GitHub L2D tree 结构无效")
+                scoped = [r for r in raw_entries if isinstance(r, dict) and str(r.get("path", "")).startswith("l2d/")]
                 candidate = self._validated_l2d_tree(
                     {
                         "commit_sha": commit_sha,
                         "tree_sha": tree_sha,
-                        "entries": [row for row in raw_entries if isinstance(row, dict) and str(row.get("path", "")).startswith("l2d/")],
+                        "entries": scoped,
                     }
                 )
-                if candidate is None:
+                if candidate is None or len(candidate["entries"]) != len(scoped) or len({r["path"] for r in scoped}) != len(scoped):
                     raise ValueError("GitHub L2D tree 缺少有效资源项")
                 candidate["fetched_at"] = now
                 remaining(deadline)
@@ -499,6 +666,7 @@ class NikkeDbProvider:
                 temporary = cache_path.with_name(f".{cache_path.name}.{threading.get_ident()}.tmp")
                 try:
                     temporary.write_text(json.dumps(candidate, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+                    remaining(deadline)
                     temporary.replace(cache_path)
                 finally:
                     temporary.unlink(missing_ok=True)
@@ -506,16 +674,19 @@ class NikkeDbProvider:
                 if validated is not None:
                     self._l2d_tree = validated
                     self._l2d_tree_loaded_at = now
+                    self.metadata.done("tree", revision=commit_sha)
                     return validated
-            except TimeoutError:
+            except TimeoutError as exc:
+                self.metadata.done("tree", exc)
                 # 调用者预算不足不是 upstream 故障，不污染全局失败冷却。
                 raise
             except (httpx.HTTPError, OSError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+                self.metadata.done("tree", exc)
                 logger.info("Nikke-DB L2D tree unavailable: %s", type(exc).__name__)
                 self.mark_failed("index:l2d-tree", 300)
 
         # 保留旧树作为读取回退，失败退避结束后仍可刷新。
-        return cached
+        return self._l2d_tree or cached
 
     @classmethod
     def _commit_tree_identity(cls, response: httpx.Response) -> tuple[str, str]:
@@ -557,20 +728,30 @@ class NikkeDbProvider:
         *,
         allow_remote: bool = True,
         deadline: float | None = None,
+        refresh_on_miss: bool = False,
     ) -> SpineBundleSource | None:
         """从上游 tree 元数据配对真实 skeleton/atlas，并解析 atlas 纹理页。"""
         asset_id = self.normalize_resource_id(character_id.split("@", 1)[0] if isinstance(character_id, str) else "")
         action_id = self._normalize_id_component(action)
         if not asset_id or not asset_id.startswith("c") or not action_id:
             return None
-        tree = self.get_l2d_file_tree(allow_remote=allow_remote, deadline=deadline)
-        if tree is None:
+        def missing():
+            if refresh_on_miss and allow_remote:
+                self.request_metadata_refresh(asset_id)
             return None
+        tree = self.get_l2d_file_tree(allow_remote=allow_remote and not refresh_on_miss, deadline=deadline)
+        if tree is None:
+            return missing()
         commit_sha = tree.get("commit_sha")
         entries = tree.get("entries")
         if not isinstance(commit_sha, str) or not isinstance(entries, list):
             return None
 
+        return self._bundle_in_snapshot(asset_id, action_id, commit_sha, entries) or missing()
+
+    @staticmethod
+    def _bundle_in_snapshot(asset_id, action_id, commit_sha, entries):
+        """配对规则供即时查询与后台本地批复查共用；不访问磁盘或网络。"""
         root = f"l2d/{asset_id}"
         requested_dir = root if action_id in {"base", "setup", "static"} else f"{root}/{action_id}"
         rows = [row for row in entries if isinstance(row, dict)]
@@ -633,6 +814,8 @@ class NikkeDbProvider:
             image_url = raw_url(row["path"])
             urls[relative] = image_url
             blob_hashes[image_url] = row["sha"]
+        if len(urls) == 2:
+            return None
         return SpineBundleSource(
             asset_id=asset_id,
             source_version=source_version,

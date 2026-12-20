@@ -177,6 +177,11 @@ def rajdhani_font():
     return _load_font_data_uri("Rajdhani-Bold.ttf")
 
 
+def rajdhani_card_font():
+    """角色卡优先发送无损 WOFF 封装；缺失时沿用原 TTF。"""
+    return _load_font_data_uri("Rajdhani-Bold.woff") or rajdhani_font()
+
+
 def rajdhani_semibold_font():
     return _load_font_data_uri("Rajdhani-SemiBold.ttf")
 
