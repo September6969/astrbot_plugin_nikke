@@ -25,6 +25,7 @@ from .adapters.astrbot.command_parser import HASH_PREFIX_PATTERN, parse_nikke_me
 from .adapters.astrbot.command_runtime import NikkeCommandRuntime, normalize_nikke_prefix
 from .adapters.astrbot.runtime import AstrBotRuntimeAdapter
 from .adapters.astrbot.voice_adapter import AstrBotVoiceAdapter
+from .core.assets.portrait_state import describe_character
 from .application.commands.account import AccountCommandHandler
 from .application.commands.arena import ArenaCommandHandler
 from .application.commands.announcement import AnnouncementCommandHandler
@@ -131,6 +132,7 @@ class NikkePlugin(Star):
                 runtime_health=lambda: self.runtime.health_details(
                     len(self._directory)
                 ),
+                asset_diagnostics=lambda value: describe_character(self.services.asset_manager,self._directory,value),
                 render_manual_summary=daily_handler.render_manual_summary,
                 on_unbind=_on_unbind,
                 session_handler=community_handler.handle_renewal,
@@ -220,6 +222,7 @@ class NikkePlugin(Star):
             adapters=self.adapters,
             handlers=self.handlers,
             config=self.config,
+            counsel_enabled=bool(self.services.toolbox and self.services.toolbox.counsel.available),
         )
         self.runtime.attach_portal_bridge(self.presentation)
         self.runtime.start()
@@ -233,10 +236,13 @@ class NikkePlugin(Star):
         """延迟创建轻量路由器，兼容无需完整初始化的测试夹具。"""
         runtime = self.__dict__.get("_command_runtime")
         if runtime is None:
+            toolbox = getattr(getattr(self, "services", None), "toolbox", None)
+            counsel = getattr(toolbox, "counsel", None)
             runtime = NikkeCommandRuntime(
                 adapters=self.adapters,
                 handlers=self.handlers,
                 config=getattr(self, "config", None),
+                counsel_enabled=bool(getattr(counsel, "available", False)),
             )
             self.__dict__["_command_runtime"] = runtime
         return runtime

@@ -62,13 +62,14 @@ def test_boss_slots_distinguish_unknown_hp_and_explicit_placeholders():
     assert all(item["bar"] is None for item in payload["bosses"][2:])
 
     html = render(payload)
-    assert html.count('class="boss boss-placeholder"') == 3
+    assert html.count('class="boss-row is-placeholder"') == 3
     assert "手工改名的占位槽" in html
-    assert html.count("Boss 记录未返回") == 3
-    assert "Boss 状态待确认" in html
-    assert "剩余生命比例待确认" in html
+    assert html.count("Boss 记录未返回") == 1
+    assert html.count("首领记录未返回") == 2
+    assert 'class="boss-percent hp-unknown">未知' in html
+    assert "比例待确认" in html
     assert "width:None%" not in html
-    assert "难度 2" in html and "层级 7" in html
+    assert "<dt>难度</dt><dd>2</dd>" in html and "<dt>层级</dt><dd>7</dd>" in html
 
 
 def test_previous_season_summary_requires_historical_ranking_data():
@@ -114,8 +115,8 @@ def test_boss_hp_track_distinguishes_zero_full_and_low_hp_without_portraits():
 
     assert [boss["bar"] for boss in payload["bosses"][:3]] == [0.0, 100.0, 0.1]
     assert [boss["status_label"] for boss in payload["bosses"][:3]] == ["已击破", "Boss 状态待确认", "Boss 状态待确认"]
-    assert html.count('class="bar"') == 3
-    assert html.count('<span class="badge">Boss</span>') == 3
+    assert html.count('class="hp-track"') == 3
+    assert html.count('<span class="art-label" aria-hidden="true">首领</span>') == 3
     assert "width:0.0%" in html and "width:100.0%" in html and "width:0.1%" in html
 
 
@@ -143,6 +144,11 @@ def test_ranking_share_uses_full_range_denominator_and_keeps_ties_across_pages()
     second = builder.build(paginate(data, 2))
     assert first["total_damage"] == second["total_damage"] == f"{data.total_damage:,}"
     assert first["rows"][-1]["rank"] == second["rows"][0]["rank"] == "15"
+    assert first["rows"][-1]["tied"] and second["rows"][0]["tied"]
+    assert not first["rows"][-2]["tied"] and not second["rows"][1]["tied"]
+    assert [row["nickname"] for row in first["rows"] + second["rows"]] == [
+        p.nickname for p in data.participants
+    ]
     assert first["rows"][-1]["share_ratio"] == data.participants[14].total_damage / data.total_damage
     assert second["rows"][0]["share_ratio"] == data.participants[15].total_damage / data.total_damage
 
@@ -218,9 +224,11 @@ def test_member_report_distinguishes_true_false_and_unknown_final_hit():
     assert [row["final_hit_label"] for row in rows] == [" · 尾刀", "", " · 尾刀状态待确认"]
     assert rows[2]["day"] == "未知"
     assert rows[2]["damage"] == "100"
-    assert "记录 01 · 尾刀</p>" in html
-    assert "记录 02 · 尾刀" not in html
-    assert "记录 03 · 尾刀状态待确认" in html
+    attacks = html.split('<article class="attack-card">')[1:]
+    assert len(attacks) == 3
+    assert "记录 01" in attacks[0] and ">尾刀</span>" in attacks[0]
+    assert "记录 02" in attacks[1] and ">非尾刀</span>" in attacks[1]
+    assert "记录 03" in attacks[2] and ">尾刀状态待确认</span>" in attacks[2]
     assert "游戏日 未知" in html
 
 

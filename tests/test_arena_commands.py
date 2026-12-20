@@ -27,7 +27,9 @@ async def test_group_public_never_reads_personal_roster(arena):
     handler = ArenaCommandHandler(arena, enabled=True)
     reply = await handler.handle(CommandContext(actor_id="a", parameters={"action": "解队", "value": ENEMY}))
     assert "全角色沙盒" in reply.messages[0].text
-    assert reply.messages[0].text.count("建议 ") == 3
+    recommendations = [line.split("：", 1)[0] for line in reply.messages[0].text.splitlines()
+                       if line.startswith("推荐方案 ")]
+    assert recommendations == ["推荐方案 1", "推荐方案 2", "推荐方案 3"]
 
 
 @pytest.mark.asyncio
@@ -104,7 +106,8 @@ async def test_raw_message_preserves_full_english_names(arena):
     event.message_str = "/妮姬 竞技场 解队 Scarlet / Jackal / Blanc / Centi / Trina"
     results = [item async for item in plugin.nikke(event, "竞技场", "解队", "Scarlet")]
     assert "竞技场解队" in results[0][1]
-    assert "红莲/豺狼/布兰儿/桑迪/特蕾娜" in results[0][1]
+    enemies = next(line for line in results[0][1].splitlines() if line.startswith("敌方 P1–P5："))
+    assert [name.strip() for name in enemies.partition("：")[2].split("/")] == ENEMY.split("/")
 
 
 @pytest.mark.asyncio
@@ -112,7 +115,7 @@ async def test_raw_message_preserves_full_english_names(arena):
     ("妮姬　竞技场　解队　Scarlet ／ Jackal ／ Blanc ／ Centi ／ Trina", "竞技场解队"),
     ("nikke arena solve 红莲／豺狼／布兰儿／桑迪／特蕾娜", "竞技场解队"),
     ("妮姬 竞技场 三队导入\n" + ENEMY + "\n"
-     "诺雅/饼干/爱丽丝/丽塔/普丽瓦蒂\n阿妮斯/拉毗/尼恩/露菲/哈兰", "第 3 场对位"),
+     "诺雅/饼干/爱丽丝/丽塔/普丽瓦蒂\n阿妮斯/拉毗/尼恩/露菲/哈兰", "第 3 场"),
 ])
 async def test_astrbot_filter_delivers_complete_arena_payload(arena, message, expected):
     class FilterEvent(Event):
@@ -131,9 +134,16 @@ async def test_astrbot_filter_delivers_complete_arena_payload(arena, message, ex
     # 唤醒阶段已去除 / 或 #，但保留原阵容内的空格和换行。
     event.message_str = message
     command_filter = CommandFilter("妮姬", alias={"nikke"}, handler_md=SimpleNamespace(handler=NikkePlugin.nikke))
-    assert command_filter.filter(event, None)
+    # 宿主传入有效配置；AstrBot >=4.30 解析反馈语言时读此映射。
+    assert command_filter.filter(event, {"platform_settings": {"locale": "zh-CN"}})
     replies = [item async for item in plugin.nikke(event, **event.params)]
     assert expected in replies[0][1]
+    if expected == "第 3 场":
+        lines = replies[0][1].splitlines()
+        assert [line for line in lines if line.startswith("第 ") and line.endswith(" 场")] == [
+            "第 1 场", "第 2 场", "第 3 场",
+        ]
+        assert "敌方：阿妮斯 / 拉毗 / 尼恩 / 露菲 / 哈兰" in lines
 
 
 @pytest.mark.parametrize("objective", ["two", "balanced", "speed"])

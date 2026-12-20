@@ -271,5 +271,6 @@ class AssetManager:
         if self._closed:
             return
         self._prefetcher.close()
+        self.nikke_db.close()
         self.spine_renderer.close(wait=True)
         self._closed = True

@@ -103,8 +103,8 @@ def test_custom_webfonts_and_slot_geometry_in_template():
     assert ".slot-character-name{position:absolute;left:52px;" in template
     assert ".slot-level{position:absolute;left:715px;" in template
     assert ".slot-total-pill{position:absolute;right:50px;" in template
-    assert ".slot-battle-power{position:absolute;left:50px;" in template
-    assert ".slot-rarity-stars{position:absolute;left:248px;" in template
+    # 战力与星级的边界由 test_character_header_browser 在真实 DOM 测量，
+    # 避免把旧横坐标当作阅读或不重叠的保证。
     assert ".icon-slot-1{left:420px}" in template
     assert ".icon-slot-6{left:1110px}" in template
 

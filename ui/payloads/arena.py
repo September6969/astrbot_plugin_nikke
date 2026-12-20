@@ -1,41 +1,87 @@
 """从计算 DTO 构建静态竞技场卡片，头像仅使用本地资源。"""
 
-from math import ceil
 from unicodedata import east_asian_width
 
 from ...features.arena.models import ArenaThreeTeamPlan
 from ...features.arena.presentation import chain_text, recommendation_reasons, source_text, speed_text
 from ..t2i_assets import T2IAssetResolver
 
-# 高度模型与 templates/t2i/_shared/arena.css 的显式行高逐项对应（单位 px）。
+# 对齐 _shared/arena.css：视口和完整对局分页共用同一模型，不截断超长单场。
 CANVAS_WIDTH = 1000
-PAGE_PADDING = 38
-TITLE_HEIGHT = 38 * 1.5 + 10          # h1 + margin-bottom
-SOURCE_LINE = 17 * 1.5
-MATCH_GAP = 22                        # .match margin-top
-MATCH_CHROME = 2 + 2 * 22 + 8 + 23 * 1.5 + 12  # 边框 + 内边距 + h2（含上下外边距）
-SIDE_LABEL = 18 * 1.5                 # “敌方/我方 P1–P5”
-MEMBER_CHROME = 2 * 10 + 17 * 1.4     # 成员卡上下内边距 + 位置标签
-PORTRAIT = 64 + 4 + 2
-NAME_LINE = 17 * 1.5
-NAME_MIN = 28
-DETAIL_GAP = 12
-DETAIL_LINE = 18 * 1.65
-FOOTER_GAP = 24
-FOOTER_LINE = 17 * 1.6
-# 每行可容纳的半角单位（全角字符记 2）：正文 878px / 9px，页脚 924px / 8.5px，成员名 159px / 8.5px，均略留余量。
-DETAIL_UNITS = 96
-FOOTER_UNITS = 106
-NAME_UNITS = 18
-SOURCE_UNITS = 106
+PAGE_PADDING_Y = 28
+CONTENT_WIDTH = CANVAS_WIDTH - 2 * 32
+HERO_PADDING = 6 + 14 + 16
+TITLE_LINE = 56
+SOURCE_LINE = 28
+MATCH_GAP = 22
+MATCH_PADDING = 2 + 2 * 18
+MATCH_WIDTH = CONTENT_WIDTH - MATCH_PADDING
+MATCH_TITLE_LINE = 44
+LANE_GAP = 10
+SIDE_WIDTH = 104
+SIDE_HEIGHT = 2 * 26 + 2 * 6
+MEMBER_PADDING = 2 * 7
+MEMBER_WIDTH = (MATCH_WIDTH - SIDE_WIDTH - 5 * 8) / 5 - MEMBER_PADDING
+POSITION_HEIGHT = 22
+PORTRAIT_HEIGHT = 48 + 4 + 2
+NAME_LINE = 28
+INSIGHT_GAP = 12
+INSIGHT_PADDING = 2 * 9
+INSIGHT_LABEL = 24
+SPEED_COLUMN = 184
+INSIGHT_COLUMNS_GAP = 10
+CHAIN_LINE = 32
+SPEED_LINE = 42
+FOOTER_GAP = 16
+FOOTER_LINE = 26
 
 
-def _lines(text: str, capacity: int) -> int:
-    """按半角单位估算折行数；空字符串记 0 行。"""
+def _glyph_width(char: str, font: int) -> float:
+    factor = (1 if east_asian_width(char) in "WF" else 0.42 if char.isspace()
+              else 0.94 if char in "WM@%" else 0.71 if char.isupper() else 0.63)
+    return font * factor
+
+
+def _wrapped(text: str, width: float, font: int) -> int:
+    """逐字宽度估算折行，为本地字形与标点保留余量。"""
     if not text:
         return 0
-    units = sum(2 if east_asian_width(char) in "WF" else 1 for char in text)
-    return max(1, ceil(units / capacity))
+    line_width = width - 4
+    lines = 1
+    used = 0.0
+    for char in " ".join(text.split()):
+        px = _glyph_width(char, font)
+        if used + px > line_width:
+            lines += 1
+            used = 0
+        used += px
+    return lines
+
+def _chain_lines(match, width: float) -> int:
+    """爆裂步骤和站位同行；长到单行装不下时让步骤内部换行。"""
+    steps = match.get("chain_steps", ())
+    if not steps:
+        return _wrapped(match["chain"] or "爆裂数据不足", width, 26)
+    used = 0.0
+    lines = 1
+    # 连字符、箭头和字形取保守宽度，另为禁止拆分的站位标签保留空间。
+    budget = width - 8
+    for index, step in enumerate(steps):
+        text = f"B{step['stage']}={step['name']}(P{step['position']})"
+        token = sum(_glyph_width(c, 26) for c in text) + (30 if index else 0)
+        if token > budget:
+            if used:
+                lines += 1
+            lines += _wrapped(text, budget - 30, 26) - 1
+            used = budget
+        elif used + token > budget:
+            lines += 1
+            used = token
+        else:
+            used += token
+    if match["chain_missing"]:
+        lines += _wrapped("缺少 " + "、".join(match["chain_missing"]), budget, 26)
+    return lines
 
 
 class ArenaT2IPayloadBuilder:
@@ -56,43 +102,50 @@ class ArenaT2IPayloadBuilder:
                         uri = self.resolver.encode(image, (96, 96))
                 except Exception:
                     pass
-            rows.append({"position": position, "name": char.name, "portrait": uri})
+            rows.append({"position": position, "name": char.name or "名称待确认", "portrait": uri})
         return rows
 
     @staticmethod
-    def _lineup_height(members) -> float:
-        portrait = PORTRAIT if any(member["portrait"] for member in members) else 0
-        name = max((max(NAME_MIN, _lines(member["name"], NAME_UNITS) * NAME_LINE) for member in members),
-                   default=NAME_MIN)
-        return SIDE_LABEL + MEMBER_CHROME + portrait + name
+    def _lineup_height(members) -> int:
+        portrait = PORTRAIT_HEIGHT if any(member["portrait"] for member in members) else 0
+        lines = max((_wrapped(member["name"], MEMBER_WIDTH, 24) for member in members), default=1)
+        return LANE_GAP + max(SIDE_HEIGHT, MEMBER_PADDING + POSITION_HEIGHT + portrait + max(1, lines) * NAME_LINE)
 
     @classmethod
-    def match_height(cls, match, *, show_enemy: bool) -> float:
-        """单场对位卡片高度：标题、阵容、爆裂轴/速度/理由三段正文与风险提示。"""
-        lineups = [match["enemy"], match["team"]] if show_enemy else [match["team"]]
-        details = (
-            _lines("爆裂轴 " + match["chain"], DETAIL_UNITS)
-            + _lines("速度 " + match["speed"], DETAIL_UNITS)
-            + max(1, _lines("；".join(match["reasons"]), DETAIL_UNITS))
-        )
-        warnings = _lines(" ".join(match["warnings"]), DETAIL_UNITS)
-        return (
-            MATCH_CHROME
-            + sum(cls._lineup_height(members) for members in lineups)
-            + DETAIL_GAP + details * DETAIL_LINE
-            + DETAIL_GAP + warnings * DETAIL_LINE
-        )
+    def match_height(cls, match, *, show_enemy: bool) -> int:
+        """敌我站位、参考信息和正文折行逐块核对，分页不会分割同一场。"""
+        lineup = cls._lineup_height(match["team"])
+        if show_enemy:
+            lineup += cls._lineup_height(match["enemy"])
+            if "enemy_speed" in match:
+                enemy = "敌方充能 " + match["enemy_speed"]
+                if match["enemy_chain"]:
+                    enemy += " · 爆裂轴 " + match["enemy_chain"]
+                lineup += 5 + _wrapped(enemy, MATCH_WIDTH, 20) * 26
+
+        chain_width = MATCH_WIDTH - SPEED_COLUMN - INSIGHT_COLUMNS_GAP - 2 * 12
+        chain = _chain_lines(match, chain_width) * CHAIN_LINE
+        speed = _wrapped(match.get("speed_label", match["speed"]) or "数据不足", SPEED_COLUMN - 2 * 12, 36) * SPEED_LINE
+        insight = INSIGHT_GAP + INSIGHT_PADDING + INSIGHT_LABEL + max(chain, speed)
+        reasons = _wrapped("；".join(match["reasons"]), MATCH_WIDTH, 20)
+        warnings = _wrapped(" ".join(match["warnings"]), MATCH_WIDTH, 19)
+        return (MATCH_PADDING + _wrapped(match["label"], MATCH_WIDTH, 36) * MATCH_TITLE_LINE
+                + lineup + insight + (9 + reasons * 28 if reasons else 0)
+                + (7 + warnings * 26 if warnings else 0))
 
     @classmethod
     def page_height(cls, payload, matches, *, three: bool) -> int:
-        """整页高度；与画布、分页预算共用同一模型（不再固定按每场 490px 估算）。"""
-        footer = sum(_lines(text, FOOTER_UNITS) for text in payload["warnings"]) * FOOTER_LINE
+        """与视口、分页上限共用模型；不靠裁切把正文压入预算。"""
+        footer = sum(_wrapped(text, CONTENT_WIDTH, 19) * FOOTER_LINE for text in payload["warnings"])
         body = sum(
             MATCH_GAP + cls.match_height(match, show_enemy=three or index == 0)
             for index, match in enumerate(matches)
-        )
-        source = _lines(f"{payload['source']} · {payload['model_version']}", SOURCE_UNITS) * SOURCE_LINE
-        return ceil(2 * PAGE_PADDING + TITLE_HEIGHT + source + body + FOOTER_GAP + footer)
+        ) if matches else 22 + 2 * 18 + 38
+        hero_width = CONTENT_WIDTH - 2 * 24
+        title = _wrapped(payload["title"], hero_width, 48) * TITLE_LINE
+        source = _wrapped(f"参考来源：{payload['source']} · {payload['model_version']}", hero_width, 20) * SOURCE_LINE
+        return (2 * PAGE_PADDING_Y + HERO_PADDING + title + 4 + source + body
+                + (FOOTER_GAP + footer if payload["warnings"] else 0))
 
     def build(self, result):
         three = isinstance(result, ArenaThreeTeamPlan)
@@ -105,14 +158,26 @@ class ArenaT2IPayloadBuilder:
             matches.append({
                 "label": f"第 {position} 场对位" if three else f"推荐 {position}",
                 "enemy": self.team(analysis.enemy), "team": self.team(recommendation.team),
-                "chain": chain_text(recommendation.chain), "speed": speed_text(recommendation.speed),
+                "chain": chain_text(recommendation.chain), "chain_ok": recommendation.chain.valid,
+                "chain_steps": [
+                    {"stage": step.stage, "name": step.name, "position": step.position}
+                    for step in recommendation.chain.steps
+                ],
+                "chain_missing": list(recommendation.chain.missing) if not recommendation.chain.valid else [],
+                "speed": speed_text(recommendation.speed),
+                "speed_label": speed_text(recommendation.speed) if recommendation.speed.tier is not None else "数据不足",
+                "enemy_chain": chain_text(analysis.chain), "enemy_speed": speed_text(analysis.speed),
                 "reasons": [f"相对评分 {recommendation.score}", *recommendation_reasons(recommendation)],
                 "warnings": list(recommendation.warnings),
             })
+        source_analysis = (result.analyses[0] if result.analyses else None) if three else result
+        source = source_text(source_analysis) if source_analysis is not None else "来源待确认"
+        if source_analysis is not None and source_analysis.data_status.version:
+            source += f" · {source_analysis.data_status.version[:7]}"
         payload = {
             "title": "竞技场三队排阵" if three else "竞技场单队解队",
             "matches": matches, "warnings": list(result.warnings), "model_version": result.model_version,
-            "source": source_text(result.analyses[0] if three else result),
+            "source": source,
         }
         payload["canvas"] = {"width": CANVAS_WIDTH, "height": self.page_height(payload, matches, three=three)}
         return payload

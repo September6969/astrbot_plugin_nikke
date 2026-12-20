@@ -32,10 +32,12 @@ class NikkeCommandRuntime:
         adapters: AstrBotAdapterCollection,
         handlers: PluginCommandHandlers,
         config: Mapping[str, Any] | None = None,
+        counsel_enabled: bool = False,
     ) -> None:
         self._adapters = adapters
         self._handlers = handlers
         self._config: Mapping[str, Any] = config if config is not None else {}
+        self._counsel_enabled = counsel_enabled
 
     @staticmethod
     def _is_admin(event: AstrMessageEvent) -> bool:
@@ -108,7 +110,7 @@ class NikkeCommandRuntime:
                     arg2, include_admin=include_admin, arena_enabled=arena_enabled,
                     web_enabled=bool(web_routes and web_routes.active()),
                     community_enabled=community_enabled,
-                    renewal_enabled=renewal_enabled,
+                    renewal_enabled=renewal_enabled, counsel_enabled=self._counsel_enabled,
                 ))
             elif not arg1.strip():
                 yield event.plain_result(help_home(PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled))
@@ -116,7 +118,8 @@ class NikkeCommandRuntime:
                 yield event.plain_result(help_category(
                     arg1, PLUGIN_VERSION, include_admin=include_admin, arena=arena_enabled,
                     web_enabled=bool(web_routes and web_routes.active()),
-                    community_enabled=community_enabled, renewal_enabled=renewal_enabled))
+                    community_enabled=community_enabled, renewal_enabled=renewal_enabled,
+                    counsel_enabled=self._counsel_enabled))
             return
         if key in {"账号", "account"}:
             async for result in self._account(event, "account", action=arg1, value=arg2):

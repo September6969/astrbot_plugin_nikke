@@ -40,11 +40,13 @@ class AccountCommandHandler:
         render_manual_summary: Callable[[], Awaitable[CommandResult | str]],
         on_unbind: Callable[[str], None] | None = None,
         session_handler=None,
+        asset_diagnostics: Callable[[str], str] | None = None,
     ) -> None:
         self._application = application
         self._public_base_url = public_base_url
         self._allow_group_bind = allow_group_bind
         self._runtime_health = runtime_health
+        self._asset_diagnostics = asset_diagnostics
         self._render_manual_summary = render_manual_summary
         self._on_unbind = on_unbind
         self._session_handler = session_handler
@@ -103,10 +105,13 @@ class AccountCommandHandler:
             )
         if action in {"执行", "run"}:
             return await self._run(context, authorized=True)
+        if action in {"素材","assets"} and self._asset_diagnostics is not None:
+            import asyncio
+            return self._text(await asyncio.to_thread(self._asset_diagnostics,context.parameters.get("value","")))
         if action in {"健康", "health"}:
             return self._health(context, authorized=True)
         return self._text(
-            "用法：/妮姬 管理 [设群|任务时间 HH:MM|汇总时间 HH:MM|执行|健康]"
+            "用法：/妮姬 管理 [设群|任务时间 HH:MM|汇总时间 HH:MM|执行|健康|素材 资源号 [衣装ID]]"
         )
 
     async def _direct_operation(

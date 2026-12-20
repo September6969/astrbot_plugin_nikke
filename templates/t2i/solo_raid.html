@@ -1,20 +1,87 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=1000">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; font-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
 <!-- SHARED_CSS -->
-<!-- RAID_CSS -->
-.solo-team { margin-top: 18px; }
-.solo-members { display: flex; gap: 10px; flex-wrap: wrap; }
-.solo-member { width: 170px; border: 1px solid #2a2f3a; border-radius: 8px; padding: 8px; }
-.solo-member img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
-.solo-placeholder { width: 96px; height: 96px; border-radius: 6px; background: #232833; color: #9aa4b2; display: flex; align-items: center; justify-content: center; font-size: 13px; }
-</style></head><body>
-<h1>{{ title }}</h1>
-<p class="source">赛季：{{ season }}{% if boss %} · 首领：{{ boss.name }} · 弱点：{{ boss.weakness }}{% if boss.element %}（{{ boss.element }}）{% endif %}{% endif %}</p>
-{% for team in teams %}<section class="solo-team"><h2>第 {{ team.index }} 队{% if not team.chain_ok %} · 爆裂链缺口{% endif %}{% if team.damage is not none %} · 估算 {{ team.damage }}{% endif %}</h2>
-<div class="solo-members">{% for member in team.members %}<div class="solo-member">{% if member.portrait %}<img src="{{ member.portrait }}" alt="">{% else %}<div class="solo-placeholder">{{ member.name }}</div>{% endif %}<div class="name">{{ member.name }}</div><div class="pos">{{ member.burst_label }}{% if member.element %} · {{ member.element }}{% endif %}</div></div>{% endfor %}</div>
-{% if team.issues %}<p class="details risk">{{ team.issues|join('；') }}</p>{% endif %}</section>{% endfor %}
-<p class="details">{{ damage_text }}</p>
-{% if issues %}<div class="footer">{% for issue in issues %}<div>{{ issue }}</div>{% endfor %}</div>{% endif %}
-</body></html>
+:root { --canvas-width:1000px; --bg:#edf2f7; --text:#172a43; --muted:#4e627b; }
+body { width:1000px; }
+.solo-sheet { padding:26px 32px; }
+.solo-hero {
+  background:#14283f; color:#f2f6fb; border-top:6px solid #6497c1; border-radius:16px;
+  padding:18px 24px; overflow-wrap:anywhere;
+}
+.solo-hero h1 { font-size:48px; line-height:1.2; }
+.solo-season { margin-top:6px; color:#d4e2ee; font-size:22px; line-height:1.35; }
+.solo-summary {
+  display:grid; grid-template-columns:minmax(0,320px) minmax(0,1fr); gap:20px;
+  align-items:center; margin-top:14px; border-top:1px solid #627c95; padding-top:12px;
+}
+.solo-result { color:#d7ecfa; font-size:36px; line-height:1.1; font-weight:800; }
+.solo-damage { font-size:23px; line-height:1.35; color:#e8f0f9; }
+.solo-team {
+  margin-top:12px; padding:12px 14px; border:1px solid #cad7e4; border-left:5px solid #2c6758;
+  border-radius:12px; background:#fff; overflow-wrap:anywhere;
+}
+.solo-team[data-gap] { border-left-color:#8b501b; }
+.solo-team-head {
+  display:grid; grid-template-columns:auto auto minmax(0,1fr); gap:12px; align-items:center; margin-bottom:8px;
+}
+.solo-team h2 { font-size:36px; line-height:1.15; }
+.chain-state {
+  color:#235847; background:#e8f5ee; border-radius:6px; padding:3px 8px;
+  font-size:26px; line-height:1.2; font-weight:800;
+}
+.solo-team[data-gap] .chain-state { color:#784414; background:#fff2e2; }
+.solo-team-aside { text-align:right; color:var(--muted); font-size:22px; }
+.solo-members { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+.solo-member {
+  display:flex; flex-direction:column; min-width:0; padding:7px 9px; border-radius:8px;
+  background:#eef3f8; border:1px solid #d3dde9; min-height:69px;
+}
+.solo-member img, .solo-placeholder { width:46px; height:46px; flex:none; border-radius:6px; }
+.solo-member img { object-fit:contain; background:#dce8f2; }
+.solo-placeholder { display:grid; place-items:center; background:#dde7f0; color:#3e566e; font-size:18px; }
+.solo-placeholder[hidden] { display:none; }
+.solo-member .name { font-size:24px; font-weight:750; line-height:1.22; margin:3px 0; }
+.solo-member .pos { color:var(--muted); font-size:18px; line-height:1.25; }
+.solo-empty { border-style:dashed; background:#f8fafc; justify-content:center; color:#526782; }
+.solo-issues { margin-top:7px; font-size:21px; line-height:1.30; color:#754214; }
+.solo-footer { margin-top:12px; color:var(--muted); font-size:19px; line-height:1.4; overflow-wrap:anywhere; }
+</style></head>
+<body><main class="solo-sheet">
+  <header class="solo-hero">
+    <h1>{{ title }}</h1>
+    <p class="solo-season">赛季：{{ season or '未选择赛季' }}{% if boss %} · 首领：{{ boss.name }} · 弱点：{{ boss.weakness or '待确认' }}{% if boss.element %}（{{ boss.element }}）{% endif %}{% endif %}</p>
+    <div class="solo-summary">
+      <div class="solo-result">{{ teams|selectattr('chain_ok')|list|length }} / {{ teams|length }} 队成链</div>
+      <p class="solo-damage">{% if damage is not none %}五队总预估 · {% endif %}{{ damage_text }}{% if estimate_note|default('') %}<br>{{ estimate_note }}{% endif %}</p>
+    </div>
+  </header>
+  {% for team in teams %}
+  <section class="solo-team"{% if not team.chain_ok %} data-gap{% endif %}>
+    <div class="solo-team-head">
+      <h2>第 {{ team.index }} 队</h2>
+      <span class="chain-state">{{ '爆裂链完整' if team.chain_ok else '爆裂链缺口' }}</span>
+      <span class="solo-team-aside">{{ team.members|length }}/5 人{% if team.damage is not none %} · 预估 {{ '{:,}'.format(team.damage) }}{% endif %}</span>
+    </div>
+    <div class="solo-members">
+      {% set any_portrait = team.members|selectattr('portrait')|list %}
+      {% for index in range(5) %}
+      {% if index < team.members|length %}
+      {% set member = team.members[index] %}
+      <div class="solo-member">
+        {% if member.portrait %}<img src="{{ member.portrait }}" alt="">
+        {% else %}<span class="solo-placeholder"{% if not any_portrait %} hidden{% endif %}>缺图</span>{% endif %}
+        <div class="name">{{ member.name }}</div>
+        <div class="pos">{{ member.burst_label or '阶段未知' }}{% if member.element %} · {{ member.element }}{% endif %}</div>
+      </div>
+      {% else %}
+      <div class="solo-member solo-empty"><div class="name">空位</div></div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% if team.issues %}<p class="solo-issues">{{ team.display_issues|default(team.issues)|join('；') }}</p>{% endif %}
+  </section>
+  {% endfor %}
+  {% if global_issues|default([]) %}<footer class="solo-footer">{% for issue in global_issues %}<div>{{ issue }}</div>{% endfor %}</footer>{% endif %}
+</main></body></html>
