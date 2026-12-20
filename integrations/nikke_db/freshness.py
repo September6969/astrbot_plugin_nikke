@@ -11,6 +11,8 @@ from threading import Lock
 
 import httpx
 
+from .directory_queue import DirectoryRefreshQueue
+
 
 @dataclass(slots=True)
 class _Pending:
@@ -25,14 +27,15 @@ class MetadataRefresh:
     LIMIT = 32
     MAX_ROUNDS = 3
 
-    def __init__(self, clock, wall):
+    def __init__(self, clock, wall, *, journal=None):
         self.clock, self.wall = clock, wall
         self.lock = Lock()
         self.closed = False
         self.executor = self.future = None
-        self.after = self.server_after = 0.0
+        self.directory = DirectoryRefreshQueue(journal, self.valid, self.MAX_ROUNDS)
+        self.after = self.clock() + max(0, self.directory.next_at - self.wall())
+        self.server_after = self.clock() + max(0, self.directory.server_at - self.wall())
         self.pending: dict[str, _Pending] = {}
-        self.directory = None
         self.last = {}
         self.sources = {
             k: dict(
@@ -53,16 +56,16 @@ class MetadataRefresh:
         )
 
     def note_directory(self, ids, callback):
-        ids = frozenset(k for k in ids if self.valid(k))
-        if not ids:
-            return None
+        snapshot = set()
+        for key in ids:
+            if self.valid(key):
+                snapshot.add(key)
+                if len(snapshot) > self.directory.MAX_IDS:
+                    break
         with self.lock:
-            previous, self.directory = self.directory, ids
-        return (
-            self.submit(sorted(ids - previous)[: self.LIMIT], callback)
-            if previous is not None and ids - previous
-            else None
-        )
+            if self.closed or not snapshot or not self.directory.observe(frozenset(snapshot)):
+                return None
+        return self.submit((), callback)
 
     def submit(self, ids, callback):
         """最多 32 个待查身份；限流等待不消耗时间窗口，实际复查仍有轮数上限。"""
@@ -83,22 +86,27 @@ class MetadataRefresh:
                 if self.valid(key):
                     expiry = None if now < self.server_after else now + self.WINDOW
                     self.pending.setdefault(key, _Pending(expiry))
-            if not self.pending:
+            if not self.pending and not self.directory.rounds:
                 return None
             if busy:
                 return self.future
-            if now < max(self.after, self.server_after):
-                return None
-            self.after = now + self.INTERVAL
-            for item in self.pending.values():
-                if item.expires_at is None:
-                    item.expires_at = now + self.WINDOW
-                item.rounds += 1
+            # 断点恢复只读上次已取回的树，不因待查身份多而把一次请求拆成多次请求。
+            local_only = bool(self.directory.unchecked)
+            if not local_only:
+                if now < max(self.after, self.server_after):
+                    return None
+                self.after = now + self.INTERVAL
+                if not self.directory.begin_round(self.wall() + self.INTERVAL):
+                    return None
+                for item in self.pending.values():
+                    if item.expires_at is None:
+                        item.expires_at = now + self.WINDOW
+                    item.rounds += 1
             if self.executor is None:
                 self.executor = ThreadPoolExecutor(
                     1, thread_name_prefix="nikke-metadata"
                 )
-            self.future = self.executor.submit(callback)
+            self.future = self.executor.submit(callback, local_only)
             return self.future
 
     def targets(self):
@@ -109,6 +117,18 @@ class MetadataRefresh:
         with self.lock:
             for key in keys:
                 self.pending.pop(key, None)
+
+    def directory_batch(self):
+        with self.lock:
+            return self.directory.revision, self.directory.batch(self.LIMIT)
+
+    def directory_checked(self, results):
+        with self.lock:
+            self.directory.checked(results, self.MAX_ROUNDS)
+
+    def checkpoint_directory(self):
+        with self.lock:
+            self.directory.save()
 
     def begin(self, source, force):
         with self.lock:
@@ -137,13 +157,17 @@ class MetadataRefresh:
             if row["fetched_at"] is None and stamp:
                 row["fetched_at"] = stamp
 
-    def done(self, source, exc=None):
+    def done(self, source, exc=None, *, revision=None):
         with self.lock:
             row = self.sources[source]
             if exc is None:
                 row.update(
                     fetched_at=self.wall(), result="fetched", last_read="network"
                 )
+                if source == "tree" and revision and self.directory.unchecked and self.directory.revision is None:
+                    # 只有完整校验、成功发布到磁盘的树才可作为本轮“缺失”的证据。
+                    self.directory.revision = revision
+                    self.directory.save()
             elif (
                 isinstance(exc, httpx.HTTPStatusError)
                 and exc.response.status_code == 429
@@ -161,6 +185,8 @@ class MetadataRefresh:
                     pass
                 now = self.clock()
                 self.server_after = max(self.server_after, now + delay)
+                self.directory.server_at = self.wall() + self.server_after - now
+                self.directory.save()
                 # 下次调度即使略晚于 Retry-After 也不能丢这批；以前已过期的闲置项不复活。
                 busy = self.future is not None and not self.future.done()
                 for item in self.pending.values():
@@ -172,10 +198,16 @@ class MetadataRefresh:
 
     def status(self):
         with self.lock:
+            total = len(self.directory.rounds) + sum(k not in self.directory.rounds for k in self.pending)
             return {
                 "sources": {k: dict(v) for k, v in self.sources.items()},
                 "retry_in": max(0, max(self.after, self.server_after) - self.clock()),
-                "pending": len(self.pending),
+                "pending": min(self.LIMIT, total),
+                "backlog": max(0, total - self.LIMIT),
+                "directory_unverified": self.directory.unverified,
+                "directory_unpublished": self.directory.unpublished,
+                "directory_over_capacity": self.directory.over_capacity,
+                "directory_durable": self.directory.durable,
                 "in_flight": self.future is not None and not self.future.done(),
             }
 
