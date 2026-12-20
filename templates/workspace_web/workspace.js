@@ -1,16 +1,27 @@
-"use strict";
+import { mountRoster } from "./roster.js";
 
 (() => {
   const state = {
     csrf: "",
-    lastProfileText: "",
-    lastSoloText: "",
-    lastArenaText: "",
-    lastSyncText: "",
+    binding: null,
+    expired: false,
     shareTargetAvailable: false,
-    confirmToken: "",
-    bindToken: "",
   };
+
+  const shareResults = Object.fromEntries(Object.entries({
+    profile: "btn-share-profile", solo_raid: "btn-sr-share",
+    arena: "btn-arena-share", sync: "btn-ws-sync-share",
+  }).map(([kind, button]) => [kind, { button, revision: 0, text: "" }]));
+  // These portal errors explicitly precede any QQ delivery; an arbitrary HTTP error is not a receipt.
+  const SHARE_NOT_SENT = new Set([
+    "SENDER_UNAVAILABLE", "INVALID_CONFIRM_PARAMS", "CONFIRM_EXPIRED",
+    "FORBIDDEN_CSRF", "FORBIDDEN_ORIGIN", "UNAUTHORIZED", "RATE_LIMITED",
+  ]);
+  let preview = null;
+  let bindingRevision = 0;
+  let lastSavedPush = null;
+  let bindAttempt = null;
+  let bindStarting = false;
 
   function el(id) {
     return document.getElementById(id);
@@ -34,13 +45,28 @@
     }
     const resp = await fetch(url, Object.assign({ credentials: "same-origin" }, options, { headers }));
     const data = await resp.json().catch(() => ({ ok: false, error: "响应解析失败" }));
-    if (!resp.ok) {
-      throw new Error(data.message || data.error || `请求失败 (${resp.status})`);
+    if (resp.status === 401 && data?.code === "UNAUTHORIZED" && !state.expired) {
+      // Drop the private view immediately. GET /workspace already serves recovery when the session has expired.
+      state.expired = true;
+      state.shareTargetAvailable = false;
+      state.csrf = "";
+      state.binding = null;
+      Object.keys(shareResults).forEach(invalidateResult);
+      document.body.hidden = true;
+      window.location.replace("/workspace");
+    }
+    if (!resp.ok || data?.ok === false || !data) {
+      const err = new Error(data?.message || data?.error || `请求失败 (${resp.status})`);
+      err.status = resp.status;
+      err.code = data?.code;
+      err.deliveryStatus = data?.delivery_status;
+      throw err;
     }
     return data;
   }
 
   let soloContextLoaded = false;
+  let raidUsesAccount = false;
 
   async function loadSoloRaidContext() {
     const banner = el("sr-season-banner");
@@ -69,6 +95,107 @@
     }
   }
 
+  const raidBurst = new Map([
+    ["Step1", "B1"], ["Step2", "B2"], ["Step3", "B3"], ["AllStep", "全阶"],
+  ]);
+  const asText = (value) => typeof value === "string" ? value.trim() : "";
+  const raidIssues = (value) => Array.isArray(value) ? value.map(asText).filter(Boolean) : [];
+
+  function raidElement(tag, text, className) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function raidDamage(value, verified) {
+    if (!Number.isSafeInteger(value) || value < 0) return "未知";
+    return verified ? `${value.toLocaleString("zh-CN")}（模型参考）` : "未核验";
+  }
+
+  function clearRaidPlan() {
+    el("sr-plan").hidden = true;
+    el("sr-teams").replaceChildren();
+    el("sr-jumps").replaceChildren();
+    el("sr-issues").replaceChildren();
+    el("sr-plan-meta").textContent = "";
+    el("sr-text").open = true;
+  }
+
+  function renderRaidPlan({ plan, version_ok: verified, saved }) {
+    if (!Array.isArray(plan?.teams)) return;
+    const byIndex = new Map();
+    for (const team of plan.teams) {
+      const index = team?.index;
+      if (Number.isInteger(index) && index >= 1 && index <= 5 && !byIndex.has(index)) {
+        byIndex.set(index, team);
+      }
+    }
+    if (!byIndex.size) return;
+
+    const teamCards = [];
+    const jumps = [];
+    let firstAttention = null;
+    for (let index = 1; index <= 5; ++index) {
+      const team = byIndex.get(index);
+      const slots = Array.isArray(team?.members) ? team.members : [];
+      const names = Array.from({ length: 5 }, (_, i) => asText(slots[i]?.name) || asText(slots[i]?.name_code));
+      const filled = names.filter(Boolean).length;
+      const issues = raidIssues(team?.issues);
+      const chain = team?.chain_ok === true ? "爆裂链完整"
+        : team?.chain_ok === false ? "爆裂链不完整" : "爆裂链未知";
+      const details = raidElement("details", "", "sr-team");
+      details.id = `sr-team-${index}`;
+      details.append(raidElement("summary", `第 ${index} 队 · ${team ? `${filled}/5 人 · ${chain}` : "队伍资料未返回"}`));
+      if (!team || filled < 5 || team.chain_ok !== true || issues.length) {
+        details.classList.add("sr-attention");
+        firstAttention ??= details;
+        const jump = raidElement("a", `第 ${index} 队`);
+        jump.href = `#${details.id}`;
+        jump.addEventListener("click", (event) => {
+          event.preventDefault();
+          details.open = true;
+          details.firstElementChild.focus({ preventScroll: true });
+          details.scrollIntoView({ block: "start" });
+        });
+        jumps.push(jump);
+      }
+      if (team) {
+        const roster = document.createElement("ol");
+        roster.className = "sr-members";
+        for (let slot = 0; slot < names.length; ++slot) {
+          const item = raidElement("li", names[slot] || "待补位", names[slot] ? "" : "sr-empty");
+          if (names[slot]) item.append(raidElement("small", raidBurst.get(slots[slot].burst) || "爆裂未知"));
+          roster.append(item);
+        }
+        details.append(roster);
+        if (issues.length) {
+          const list = document.createElement("ul");
+          list.className = "sr-team-issues";
+          list.append(...issues.map((issue) => raidElement("li", issue)));
+          details.append(list);
+        }
+      }
+      details.append(raidElement("p", `预估伤害：${raidDamage(team?.damage, verified === true)}`, "sr-damage muted"));
+      teamCards.push(details);
+    }
+    (firstAttention ?? teamCards[0]).open = true;
+    el("sr-teams").replaceChildren(...teamCards);
+    el("sr-jumps").replaceChildren(...jumps);
+    el("sr-jumps").hidden = !jumps.length;
+    const issues = raidIssues(plan.issues);
+    el("sr-issues").replaceChildren(...issues.map((issue) => raidElement("li", issue)));
+    el("sr-issues").hidden = !issues.length;
+    el("sr-issues-empty").hidden = Boolean(issues.length || jumps.length);
+    el("sr-plan-meta").textContent = [
+      asText(plan.season_name),
+      `五队总预估：${raidDamage(plan.damage_total, verified === true)}`,
+      saved === true ? "已保存" : saved === false ? "未保存" : "保存状态未知",
+    ].filter(Boolean).join(" ｜ ");
+    el("sr-plan").hidden = false;
+    el("sr-text").open = false;
+  }
+
   function switchTab(tabId) {
     document.querySelectorAll(".tab").forEach((b) => {
       const active = b.dataset.tab === tabId;
@@ -92,33 +219,231 @@
     box.textContent = `已绑定：${b.nickname} | 服务器 ${b.area_id || "?"} | 尾号 ${b.masked_uid || "***"} | 凭据状态：${b.cookie_valid ? "有效" : "已过期需重绑"} | 每日汇总：${b.push_enabled ? "开启" : "关闭"}`;
   }
 
-  async function openSharePreview(kind, text) {
-    if (!text) return;
+  function setBindingSummary(binding) {
+    state.binding = binding;
+    renderBindSummary(binding);
+    el("push-current").textContent = binding?.bound
+      ? `当前每日汇总：${binding.push_enabled ? "开启" : "关闭"}` : "未绑定账号，无法保存每日汇总设置。";
+  }
+
+  function retireBindAttempt(message) {
+    clearTimeout(bindAttempt?.timer);
+    bindAttempt = null;
+    el("bind-flow").hidden = false;
+    el("bind-links").hidden = true;
+    el("bind-link").removeAttribute("href");
+    const check = el("btn-bind-status");
+    check.hidden = check.disabled = true;
+    el("bind-poll-status").textContent = message;
+  }
+
+  async function startBind() {
+    if (bindStarting || state.expired || !state.csrf) return;
+    bindStarting = true;
+    el("btn-start-bind").disabled = true;
+    // Retire the old link even while requesting its replacement.
+    retireBindAttempt("正在生成绑定链接…");
+    const requestedAt = Date.now();
     try {
+      const d = await apiFetch("/workspace/api/bind/start", { method: "POST", signal: AbortSignal.timeout(12000) });
+      if (state.expired) return;
+      const token = d.token;
+      const ttl = d.expires_in;
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(token)
+          || !Number.isInteger(ttl) || ttl <= 0 || ttl > 86400
+          || new URL(d.bind_url, location.origin).href !== new URL(`/bind/${token}`, location.origin).href
+          || new URL(d.download_url, location.origin).href !== new URL("/download", location.origin).href) {
+        throw new Error("未收到有效的绑定链接。");
+      }
+      const expiresAt = requestedAt + ttl * 1000;
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        retireBindAttempt("绑定链接已过期，请重新生成。");
+        return;
+      }
+      const attempt = { token, expiresAt, checking: false };
+      bindAttempt = attempt;
+      attempt.timer = setTimeout(() => {
+        if (bindAttempt === attempt) retireBindAttempt("绑定链接已过期，请重新生成。");
+      }, remaining);
+      el("bind-link").href = d.bind_url;
+      el("bind-ext").href = d.download_url;
+      el("bind-links").hidden = false;
+      el("btn-bind-status").hidden = el("btn-bind-status").disabled = false;
+      el("bind-poll-status").textContent = "请在绑定页完成扩展提交，再回来检查状态。";
+    } catch (err) {
+      if (!state.expired) retireBindAttempt(`未能生成绑定链接：${err.message} 请重试。`);
+    } finally {
+      bindStarting = false;
+      el("btn-start-bind").disabled = state.expired;
+    }
+  }
+
+  async function checkBindStatus() {
+    const attempt = bindAttempt;
+    if (!attempt || attempt.checking || state.expired) return;
+    if (Date.now() >= attempt.expiresAt) {
+      retireBindAttempt("绑定链接已过期，请重新生成。");
+      return;
+    }
+    const output = el("bind-poll-status");
+    const check = el("btn-bind-status");
+    const confirmedPushAtStart = lastSavedPush;
+    attempt.checking = check.disabled = true;
+    output.textContent = "正在检查这次绑定…";
+    try {
+      const query = new URLSearchParams({ token: attempt.token });
+      const d = await apiFetch(`/workspace/api/bind/status?${query}`, { signal: AbortSignal.timeout(12000) });
+      if (bindAttempt !== attempt || state.expired) return;
+      if (Date.now() >= attempt.expiresAt || d.expired || d.status === "expired") {
+        retireBindAttempt("绑定链接已过期，请重新生成。");
+      } else if (["success", "consumed", "bound"].includes(d.status) && d.binding?.bound === true) {
+        bindingRevision += 1;
+        setBindingSummary(confirmedPushAtStart === lastSavedPush
+          ? d.binding : { ...d.binding, push_enabled: lastSavedPush.enabled });
+        // Account-derived data must not remain shareable after another bind.
+        invalidateResult("profile");
+        el("profile-output").textContent = "绑定状态已更新，点击「读取我的进度」加载当前档案。";
+        if (raidUsesAccount) {
+          raidUsesAccount = false;
+          invalidateResult("solo_raid");
+          clearRaidPlan();
+          el("sr-trust-badge").textContent = "";
+          el("sr-output").textContent = "绑定状态已更新，请重新编组。";
+        }
+        retireBindAttempt(d.binding.cookie_valid === false
+          ? "此次绑定已提交，但当前凭据不可用，请重新生成链接绑定。"
+          : "绑定已完成，已刷新账号摘要。档案仍按需读取。");
+      } else if (d.status === "pending") {
+        output.textContent = "这次绑定尚未完成。请在绑定页提交后再检查。";
+      } else if (d.status === "failed") {
+        output.textContent = `这次绑定未通过：${d.error || "请在绑定页核对后重新提交。"}`;
+      } else {
+        output.textContent = "暂未核实绑定结果，请稍后再检查。";
+      }
+    } catch (err) {
+      if (bindAttempt !== attempt || state.expired) return;
+      if (err.code === "BIND_SESSION_MISSING" || err.status === 410) {
+        retireBindAttempt("这次绑定链接已失效，请重新生成。");
+      } else {
+        output.textContent = `这次状态未查到：${err.message} 请重试。`;
+      }
+    } finally {
+      if (bindAttempt === attempt && !state.expired) attempt.checking = check.disabled = false;
+    }
+  }
+
+  function dismissPreview() {
+    preview = null;
+    const dialog = el("share-dialog");
+    if (dialog.open) dialog.close();
+    for (const id of ["share-target-line", "share-redaction-line", "share-preview-box", "share-confirm-status"]) {
+      el(id).textContent = "";
+    }
+    el("btn-share-confirm").disabled = true;
+  }
+
+  function invalidateResult(kind) {
+    const result = shareResults[kind];
+    result.revision += 1;
+    result.text = "";
+    el(result.button).disabled = true;
+    if (preview?.kind === kind) dismissPreview();
+    return result.revision;
+  }
+
+  // An older request may finish after a refresh; it must not restore its text or share button.
+  async function runResult(kind, outputId, loading, request, render) {
+    const revision = invalidateResult(kind);
+    const result = shareResults[kind];
+    const output = el(outputId);
+    output.textContent = loading;
+    try {
+      const data = await request();
+      if (result.revision !== revision || state.expired) return;
+      const text = render(data);
+      if (typeof text !== "string" || !text.trim()) throw new Error("本次查询没有可显示的结果。");
+      output.textContent = result.text = text;
+      el(result.button).disabled = !state.shareTargetAvailable;
+    } catch (err) {
+      if (result.revision === revision) output.textContent = err.message;
+    }
+  }
+
+  async function openSharePreview(kind) {
+    const result = shareResults[kind];
+    if (!result.text || !state.shareTargetAvailable || el(result.button).disabled) return;
+    dismissPreview();
+    const current = { kind, revision: result.revision, token: "", key: newKey("share"), submitted: false };
+    preview = current;
+    try {
+      // The server accepts ordinary text under "custom"; sync is a UI result, not a wire kind.
       const data = await apiFetch("/workspace/api/share/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, text }),
+        body: JSON.stringify({ kind: kind === "sync" ? "custom" : kind, text: result.text }),
       });
-      state.confirmToken = data.confirm_token;
+      if (preview !== current || current.revision !== result.revision) return;
+      if (!data.confirm_token || !data.target_label || !data.preview_text) throw new Error("分享预览不完整，尚未发送。");
+      current.token = data.confirm_token;
       el("share-target-line").textContent = `发送目标：${data.target_label}`;
       el("share-redaction-line").textContent = data.redaction_notes?.length
         ? `自动脱敏：${data.redaction_notes.join("、")}`
         : "未检测到敏感凭据或长数字 UID。";
       el("share-preview-box").textContent = data.preview_text;
-      el("share-confirm-status").textContent = "";
+      el("btn-share-confirm").disabled = false;
       el("share-dialog").showModal();
+      el("btn-share-cancel").focus();
     } catch (err) {
-      showToast(err.message);
+      if (preview === current) {
+        dismissPreview();
+        showToast(err.message);
+      }
+    }
+  }
+
+  async function confirmShare() {
+    const current = preview;
+    if (!current?.token || current.submitted) return;
+    const result = shareResults[current.kind];
+    if (result.revision !== current.revision) return;
+    current.submitted = true;
+    el("btn-share-confirm").disabled = true;
+    // Do not let closing the dialog silently create another delivery while this one is in flight.
+    el(result.button).disabled = true;
+    const status = el("share-confirm-status");
+    status.textContent = "正在发送…";
+    try {
+      const d = await apiFetch("/workspace/api/share/confirm", {
+        method: "POST", signal: AbortSignal.timeout(25000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_token: current.token, idempotency_key: current.key }),
+      });
+      if (d.delivery_status !== "sent") {
+        const err = new Error("服务端没有确认送达。");
+        err.deliveryStatus = d.delivery_status;
+        throw err;
+      }
+      if (preview === current) status.textContent = `已发送至：${d.target_label}`;
+      else showToast("已发送到 QQ 会话");
+    } catch (err) {
+      const notSent = err.deliveryStatus ? err.deliveryStatus === "failed" : SHARE_NOT_SENT.has(err.code);
+      if (notSent && result.revision === current.revision) el(result.button).disabled = !state.shareTargetAvailable;
+      const message = notSent ? `未发送：${err.message}` : "投递结果未确认。请先到 QQ 核实，不要重复发送。";
+      if (preview === current) status.textContent = message;
+      else showToast(message);
     }
   }
 
   async function init() {
+    const revision = ++bindingRevision;
     const data = await apiFetch("/workspace/api/bootstrap");
+    if (bindingRevision !== revision || state.expired) return;
     state.csrf = data.csrf || "";
+    el("btn-start-bind").disabled = !state.csrf || bindStarting;
     state.shareTargetAvailable = Boolean(data.share_target?.available);
     el("session-meta").textContent = `指挥官 ${data.actor_label} ｜ QQ 分享目标：${data.share_target?.label || "无"}`;
-    renderBindSummary(data.binding);
+    setBindingSummary(data.binding);
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -131,20 +456,13 @@
       window.location.replace("/hall");
     });
 
-    el("btn-start-bind")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/bind/start", { method: "POST" });
-      state.bindToken = d.token;
-      el("bind-link").href = d.bind_url;
-      el("bind-ext").href = d.download_url;
-      el("bind-flow").hidden = false;
-      el("bind-poll-status").textContent = "绑定链接已生成（10 分钟有效），请在上方打开并完成扩展提交。";
-    });
+    el("btn-start-bind").addEventListener("click", startBind);
+    el("btn-bind-status").addEventListener("click", checkBindStatus);
 
-    el("btn-load-profile")?.addEventListener("click", async () => {
-      el("profile-output").textContent = "正在拉取个人进度…";
-      try {
-        const d = await apiFetch("/workspace/api/profile/load", { method: "POST" });
-        const p = d.profile;
+    el("btn-load-profile")?.addEventListener("click", () => runResult(
+      "profile", "profile-output", "正在拉取个人进度…",
+      () => apiFetch("/workspace/api/profile/load", { method: "POST" }),
+      ({ profile: p }) => {
         const lines = [
           `指挥官：${p.commander_name} (Lv.${p.commander_level ?? "?"})`,
           `队伍总战力：${p.team_combat ?? "?"} ｜ 同步器：Lv.${p.synchro_level ?? "?"} ｜ 前哨基地：Lv.${p.outpost_battle_level ?? "?"}`,
@@ -153,71 +471,37 @@
           `拉取时间：${p.fetched_at}`,
         ];
         if (p.growth_diff) lines.push("", p.growth_diff);
-        state.lastProfileText = lines.join("\n");
-        el("profile-output").textContent = state.lastProfileText;
-        el("btn-share-profile").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("profile-output").textContent = err.message;
-      }
-    });
+        return lines.join("\n");
+      },
+    ));
 
-    el("btn-load-roster")?.addEventListener("click", async () => {
-      const list = el("roster-list");
-      list.textContent = "正在加载已持有角色…";
-      try {
-        const d = await apiFetch("/workspace/api/roster/load", { method: "POST" });
-        el("roster-count").textContent = `共 ${d.count} 名角色`;
-        list.replaceChildren();
-        for (const c of d.characters.slice(0, 60)) {
-          const row = document.createElement("div");
-          row.className = "list-row";
-          row.textContent = `${c.name} | ${c.burst || "?"} | ${c.element || "?"} | 战力 ${c.combat} | LB${c.grade}`;
-          list.append(row);
-        }
-      } catch (err) {
-        list.textContent = err.message;
-      }
-    });
-
-    el("btn-load-card")?.addEventListener("click", async () => {
-      el("card-output").textContent = "查询单卡中…";
-      try {
-        const d = await apiFetch("/workspace/api/character/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: el("char-card-q").value }),
-        });
-        const ch = d.character;
-        el("card-output").textContent = [
-          `${ch.name} (Lv.${ch.level ?? "?"}) | 战力 ${ch.combat ?? "?"}`,
-          ch.skills || "",
-          ...(ch.overload_lines || []),
-        ].join("\n");
-      } catch (err) {
-        el("card-output").textContent = err.message;
-      }
-    });
+    mountRoster(apiFetch);
 
     async function buildSoloRaid(source) {
-      el("sr-output").textContent = "正在编组与调用固定估伤引擎…";
-      try {
-        const d = await apiFetch("/workspace/api/solo-raid/build", {
+      const members = source === "manual" ? el("sr-manual-pool").value : "";
+      raidUsesAccount = source === "account";
+      el("sr-trust-badge").textContent = "";
+      clearRaidPlan();
+      return runResult("solo_raid", "sr-output", "正在编组与调用固定估伤引擎…",
+        () => apiFetch("/workspace/api/solo-raid/build", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source,
-            members: el("sr-manual-pool").value,
+            members,
             boss_element: el("sr-boss-element")?.value || "",
             save: el("sr-save-plan").checked,
           }),
-        });
-        el("sr-trust-badge").textContent = `引擎校验：${d.version_trust} (verified=${d.version_ok})`;
-        state.lastSoloText = d.text;
-        el("sr-output").textContent = d.text;
-        el("btn-sr-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("sr-output").textContent = err.message;
-      }
+        }), (d) => {
+          if (asText(d.text)) {
+            el("sr-trust-badge").textContent = d.version_ok === true
+              ? "估伤引擎已核验，伤害仍仅供参考。"
+              : "估伤引擎未核验，请勿将估伤用于排名。";
+            renderRaidPlan(d);
+          }
+          return d.text;
+        },
+      );
     }
     el("btn-sr-account")?.addEventListener("click", () => buildSoloRaid("account"));
     el("btn-sr-manual")?.addEventListener("click", () => buildSoloRaid("manual"));
@@ -244,20 +528,14 @@
     el("btn-arena-single-web")?.addEventListener("click", () => openArenaMode("single"));
     el("btn-arena-three-web")?.addEventListener("click", () => openArenaMode("three"));
 
-    el("btn-arena-analyze")?.addEventListener("click", async () => {
-      try {
-        const d = await apiFetch("/workspace/api/arena/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lineup: el("arena-lineup").value, owned: true }),
-        });
-        state.lastArenaText = d.text;
-        el("arena-output").textContent = d.text;
-        el("btn-arena-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("arena-output").textContent = err.message;
-      }
-    });
+    el("btn-arena-analyze")?.addEventListener("click", () => runResult(
+      "arena", "arena-output", "正在分析阵容…",
+      () => apiFetch("/workspace/api/arena/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lineup: el("arena-lineup").value, owned: true }),
+      }), (d) => d.text,
+    ));
 
     el("btn-ws-wishlist")?.addEventListener("click", async () => {
       try {
@@ -422,12 +700,13 @@
       }
     });
 
-    el("btn-ws-sync")?.addEventListener("click", async () => {
-      try {
+    el("btn-ws-sync")?.addEventListener("click", () => {
+      el("ws-sync-visual").hidden = true;
+      return runResult("sync", "ws-sync-output", "正在计算升级规划…", () => {
         const hrDust = el("ws-sync-hr-dust")?.value;
         const hrCred = el("ws-sync-hr-cred")?.value;
         const hrData = el("ws-sync-hr-data")?.value;
-        const d = await apiFetch("/workspace/api/tools/sync", {
+        return apiFetch("/workspace/api/tools/sync", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -458,13 +737,10 @@
             },
           }),
         });
+      }, (d) => {
         renderSyncVisual(d.plan);
-        state.lastSyncText = d.text;
-        el("ws-sync-output").textContent = d.text;
-        el("btn-ws-sync-share").disabled = !state.shareTargetAvailable;
-      } catch (err) {
-        el("ws-sync-output").textContent = err.message;
-      }
+        return d.text;
+      });
     });
 
     async function runOverloadCompare(simulateFlag) {
@@ -488,55 +764,91 @@
     el("btn-ws-overload")?.addEventListener("click", () => runOverloadCompare(false));
     el("btn-ws-overload-sim")?.addEventListener("click", () => runOverloadCompare(true));
 
-    el("btn-toggle-push-on")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "toggle_push", enabled: true }),
-      });
-      el("settings-output").textContent = `每日汇总已开启 (${d.updated})`;
-    });
-    el("btn-toggle-push-off")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "toggle_push", enabled: false }),
-      });
-      el("settings-output").textContent = `每日汇总已关闭 (${d.updated})`;
-    });
-    el("btn-clear-growth")?.addEventListener("click", async () => {
-      const d = await apiFetch("/workspace/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear_growth" }),
-      });
-      el("settings-output").textContent = d.message;
+    let saving = false;
+    async function savePush(enabled) {
+      if (saving) return;
+      saving = true;
+      const buttons = [el("btn-toggle-push-on"), el("btn-toggle-push-off")];
+      buttons.forEach((button) => { button.disabled = true; });
+      const output = el("settings-output");
+      el("btn-check-binding").hidden = true;
+      output.textContent = "正在保存每日汇总设置…";
+      try {
+        const d = await apiFetch("/workspace/api/settings", {
+          method: "POST", signal: AbortSignal.timeout(15000),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle_push", enabled }),
+        });
+        if (d.updated !== true || d.push_enabled !== enabled) {
+          output.textContent = "每日汇总未保存。请检查账号绑定后再试。";
+          el("btn-check-binding").hidden = false;
+          return;
+        }
+        bindingRevision += 1;
+        lastSavedPush = { enabled };
+        if (state.binding?.bound) {
+          state.binding.push_enabled = enabled;
+          renderBindSummary(state.binding);
+        }
+        el("push-current").textContent = `当前每日汇总：${enabled ? "开启" : "关闭"}`;
+        output.textContent = `已保存：每日汇总${enabled ? "已开启" : "已关闭"}。`;
+      } catch (err) {
+        output.textContent = err.status === 409 ? err.message : `保存结果未确认：${err.message}。请检查状态。`;
+        el("btn-check-binding").hidden = false;
+      } finally {
+        saving = false;
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    }
+    el("btn-toggle-push-on").addEventListener("click", () => savePush(true));
+    el("btn-toggle-push-off").addEventListener("click", () => savePush(false));
+    el("btn-check-binding").addEventListener("click", () => {
+      switchTab("binding");
+      init().catch((err) => { if (!state.expired) showToast(`无法刷新绑定状态：${err.message}`); });
     });
 
-    el("btn-share-profile")?.addEventListener("click", () => openSharePreview("profile", state.lastProfileText));
-    el("btn-sr-share")?.addEventListener("click", () => openSharePreview("solo_raid", state.lastSoloText));
-    el("btn-arena-share")?.addEventListener("click", () => openSharePreview("arena", state.lastArenaText));
-    el("btn-ws-sync-share")?.addEventListener("click", () => openSharePreview("sync", state.lastSyncText));
-    el("btn-share-cancel")?.addEventListener("click", () => el("share-dialog").close());
-    el("btn-share-confirm")?.addEventListener("click", async () => {
-      const status = el("share-confirm-status");
-      status.textContent = "正在发送…";
+    const clearDialog = el("clear-growth-dialog");
+    let clearing = false;
+    el("btn-clear-growth").addEventListener("click", () => {
+      if (clearing || clearDialog.open) return;
+      clearDialog.showModal();
+      el("btn-clear-cancel").focus();
+    });
+    el("btn-clear-cancel").addEventListener("click", () => clearDialog.close());
+    el("btn-clear-confirm").addEventListener("click", async () => {
+      if (!clearDialog.open || clearing) return;
+      clearing = true;
+      el("btn-clear-growth").disabled = true;
+      clearDialog.close();
+      const output = el("clear-growth-status");
+      output.textContent = "正在清空养成历史…";
+      output.focus({ preventScroll: true });
       try {
-        const d = await apiFetch("/workspace/api/share/confirm", {
-          method: "POST",
+        const d = await apiFetch("/workspace/api/settings", {
+          method: "POST", signal: AbortSignal.timeout(20000),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            confirm_token: state.confirmToken,
-            idempotency_key: newKey("share"),
-          }),
+          body: JSON.stringify({ action: "clear_growth", confirm_all: true }),
         });
-        status.textContent = `发送成功：${d.target_label}`;
-        showToast("已发送到 QQ 会话");
-        setTimeout(() => el("share-dialog").close(), 900);
+        output.textContent = d.message;
       } catch (err) {
-        status.textContent = err.message;
+        output.textContent = `未确认全部清空：${err.message}。请先核对记录，不会自动重试。`;
+      } finally {
+        invalidateResult("profile");
+        el("profile-output").textContent = "历史记录可能已更新，请重新读取进度。";
+        clearing = false;
+        el("btn-clear-growth").disabled = false;
       }
     });
+
+    for (const [kind, result] of Object.entries(shareResults)) {
+      el(result.button).addEventListener("click", () => openSharePreview(kind));
+    }
+    el("btn-share-cancel").addEventListener("click", dismissPreview);
+    el("share-dialog").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      dismissPreview();
+    });
+    el("btn-share-confirm").addEventListener("click", confirmShare);
 
     init().catch((err) => {
       el("session-meta").textContent = err.message;
